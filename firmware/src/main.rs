@@ -9,6 +9,8 @@ mod character;
 #[allow(dead_code)]
 #[path = "../../src/event.rs"]
 mod event;
+#[path = "../../src/expression.rs"]
+mod expression;
 #[allow(dead_code)]
 #[path = "../../src/eyes.rs"]
 mod eyes;
@@ -26,7 +28,7 @@ mod panel_init;
 mod touch;
 
 use animation::BlinkAnimator;
-use character::draw_character_base;
+use character::draw_character_body;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
@@ -40,12 +42,13 @@ use esp_hal::{
     time::{Duration, Instant},
 };
 use event::CharmEvent;
-use eyes::{LEFT_EYE, RIGHT_EYE, draw_eye};
-use gesture::DoubleTapDetector;
+use expression::{BOUNDS, draw_expression};
+use eyes::{LEFT_EYE, RIGHT_EYE};
+use gesture::GestureDetector;
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
-use state::{CharmState, handle_event};
+use state::{CharmState, handle_event, simulated_event};
 use touch::Touch;
 
 // App descriptor required by the ESP-IDF bootloader.
@@ -58,11 +61,11 @@ const QR_TIME: core::time::Duration = core::time::Duration::from_secs(20);
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The only part of the face that changes between frames.
-const EYES: Area = Area {
-    left: (LEFT_EYE.x - LEFT_EYE.width / 2) as usize,
-    top: (LEFT_EYE.y - LEFT_EYE.height / 2) as usize,
-    right: (RIGHT_EYE.x + RIGHT_EYE.width / 2 + 1) as usize,
-    bottom: (RIGHT_EYE.y + RIGHT_EYE.height / 2 + 1) as usize,
+const EXPRESSION: Area = Area {
+    left: BOUNDS.0,
+    top: BOUNDS.1,
+    right: BOUNDS.2,
+    bottom: BOUNDS.3,
 };
 
 #[main]
@@ -127,11 +130,12 @@ fn main() -> ! {
     )
     .unwrap();
 
-    draw_character_base(base, WIDTH, HEIGHT);
+    draw_character_body(base, WIDTH, HEIGHT);
     frame.copy_from_slice(base);
-    for eye in [&LEFT_EYE, &RIGHT_EYE] {
-        draw_eye(frame, WIDTH, HEIGHT, eye, 1.0);
-    }
+    let mut state = CharmState::Idle;
+    let mut eyes = [LEFT_EYE, RIGHT_EYE];
+    let start = core::time::Duration::ZERO;
+    draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, start, 1.0);
     lcd.draw(frame, FULL_SCREEN).unwrap();
     backlight.set_high();
     info!("Tick on screen after {} ms", started.elapsed().as_millis());
@@ -152,15 +156,13 @@ fn main() -> ! {
             None
         }
     };
-    let mut eyes = [LEFT_EYE, RIGHT_EYE];
     let mut last_touch = None;
     let mut touch_errors = 0u32;
 
     let mut qr_storage = EMPTY_QR_STORAGE;
     let qr_code = encode_portfolio_qr(&mut qr_storage).unwrap();
-    let mut double_tap = DoubleTapDetector::default();
-    let mut state = CharmState::Idle;
-    let mut qr_shown_at = core::time::Duration::ZERO;
+    let mut gesture = GestureDetector::default();
+    let mut state_started_at = start;
 
     let mut blink = BlinkAnimator::new(0x5449_434B);
     let animation_start = Instant::now();
@@ -185,40 +187,42 @@ fn main() -> ! {
         }
         last_touch = position;
 
-        let event = if double_tap.update(now, position) {
-            Some(CharmEvent::DoubleTap)
-        } else if state == CharmState::ShowingQR && now.saturating_sub(qr_shown_at) >= QR_TIME {
-            Some(CharmEvent::Timeout)
-        } else {
-            None
-        };
+        let elapsed = now.saturating_sub(state_started_at);
+        let event = gesture.update(now, position).or_else(|| match &state {
+            CharmState::ShowingQR if elapsed >= QR_TIME => Some(CharmEvent::Timeout),
+            state => simulated_event(state, elapsed),
+        });
+        let was_showing_qr = state == CharmState::ShowingQR;
         if let Some(event) = event
             && handle_event(&mut state, event)
         {
             info!("{event:?}: now {state:?}");
+            state_started_at = now;
+        }
+        let is_showing_qr = state == CharmState::ShowingQR;
+        if is_showing_qr != was_showing_qr {
             frame.copy_from_slice(base);
-            if state == CharmState::ShowingQR {
+            if is_showing_qr {
                 draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
-                qr_shown_at = now;
             }
             lcd.draw(frame, FULL_SCREEN).unwrap();
         }
 
-        if state != CharmState::ShowingQR {
-            let openness = blink.update(now);
-            for y in EYES.top..EYES.bottom {
-                let row = y * WIDTH + EYES.left..y * WIDTH + EYES.right;
-                frame[row.clone()].copy_from_slice(&base[row]);
-            }
+        if !is_showing_qr {
             for eye in &mut eyes {
                 match position {
                     // Same gaze scale as the simulator's mouse.
                     Some((x, y)) => eye.look_at((x - eye.x) / 4, (y - eye.y) / 4),
                     None => eye.reset_gaze(),
                 }
-                draw_eye(frame, WIDTH, HEIGHT, eye, openness);
             }
-            lcd.draw(frame, EYES).unwrap();
+            let openness = blink.update(now);
+            for y in EXPRESSION.top..EXPRESSION.bottom {
+                let row = y * WIDTH + EXPRESSION.left..y * WIDTH + EXPRESSION.right;
+                frame[row.clone()].copy_from_slice(&base[row]);
+            }
+            draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, now, openness);
+            lcd.draw(frame, EXPRESSION).unwrap();
         }
 
         let work = frame_start.elapsed();

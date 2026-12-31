@@ -21,22 +21,24 @@ not the full product vision.
   an independent decoder test verifies its payload.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
   title indicator, and terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 47 passed.
+- Rust test suite: 50 passed.
 - Backend test suite: 8 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
-- LCD output at 60 fps with about 8 ms of work per frame, using 1,036,800 bytes
+- LCD output at 60 fps with 13 to 15 ms of work per frame, using 1,036,800 bytes
   of PSRAM for two frames and 28,800 bytes of internal RAM for transfers. The
   user confirmed colors, orientation, and Tick's blinking face on 2026-12-31.
 - Touch input across the whole screen, with Tick's eyes following the finger.
   Confirmed by the user on 2026-12-31.
 - Double tap on the board shows the portfolio QR code for 20 seconds, confirmed
   by the user on 2026-12-31.
+- Idle, listening, thinking, and speaking faces in the simulator and on the
+  board, where holding a finger still starts listening. Confirmed by the user
+  on 2026-12-31. Responses are simulated with fixed times.
 
 ## In progress
 
-- Facial system: the simulator shows idle, listening, thinking, and speaking
-  faces. They are not on the board yet, and arm animation remains.
+- Facial system: arm animation remains.
 - Hardware research: official board data has been consulted; physical board
   revision is not identified.
 

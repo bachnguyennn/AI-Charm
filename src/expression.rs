@@ -3,6 +3,11 @@ use crate::eyes::{Eye, draw_ellipse, draw_eye};
 use crate::state::CharmState;
 use core::time::Duration;
 
+/// Left, top, right, and bottom (exclusive) of everything `draw_expression`
+/// can draw.
+#[allow(dead_code)] // the firmware redraws only this area
+pub const BOUNDS: (usize, usize, usize, usize) = (117, 103, 244, 226);
+
 const MOUTH_COLOR: u32 = 0x00A8_3E32;
 const MOUTH_CENTER: (i32, i32) = (180, 211);
 const WIDE_EYE_HEIGHT: i32 = 74;
@@ -82,7 +87,7 @@ fn draw_open_mouth(buffer: &mut [u32], width: usize, height: usize, radii: (i32,
 
 #[cfg(test)]
 mod tests {
-    use super::draw_expression;
+    use super::{BOUNDS, SPEAKING_MOUTH, draw_expression};
     use crate::character::{draw_character_base, draw_character_body};
     use crate::eyes::{LEFT_EYE, RIGHT_EYE, draw_eye};
     use crate::state::CharmState;
@@ -123,6 +128,30 @@ mod tests {
         for (index, first) in faces.iter().enumerate() {
             for second in &faces[index + 1..] {
                 assert!(first != second);
+            }
+        }
+    }
+
+    #[test]
+    fn expressions_stay_inside_their_bounds() {
+        let (left, top, right, bottom) = BOUNDS;
+        let mut body = vec![0; SIZE * SIZE];
+        draw_character_body(&mut body, SIZE, SIZE);
+
+        let mut faces = vec![
+            face(CharmState::Idle, 0),
+            face(CharmState::Listening, 0),
+            face(CharmState::Thinking, 0),
+            face(CharmState::Thinking, 1_200),
+        ];
+        for step in 0..SPEAKING_MOUTH.len() as u64 {
+            faces.push(face(CharmState::Speaking, step * 100));
+        }
+        for face in faces {
+            for (index, (pixel, body_pixel)) in face.iter().zip(&body).enumerate() {
+                let (x, y) = (index % SIZE, index / SIZE);
+                let inside = (left..right).contains(&x) && (top..bottom).contains(&y);
+                assert!(inside || pixel == body_pixel, "drew outside at {x},{y}");
             }
         }
     }

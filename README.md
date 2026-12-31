@@ -19,7 +19,7 @@ A separate FastAPI backend currently provides deterministic mock responses.
 - Offline portfolio QR display with an independent decode test.
 - A local FastAPI mock API with request validation and no external AI calls.
 
-Features still planned include expressions on the board, animated arms,
+Features still planned include animated arms,
 in-window debug overlays, and real speech processing. Firmware in
 [firmware/](./firmware/README.md) draws Tick on the ESP32-S3 board's screen.
 
@@ -120,7 +120,6 @@ Audio and Wi-Fi have not been implemented or tested. See
 
 - The simulator's state controls are shortcuts, and the speaking mouth follows a
   fixed pattern because there is no audio yet.
-- Expressions are in the simulator only; the board always shows the idle face.
 - The backend is a mock. Its shared-secret authentication is a development
   boundary, not a substitute for a production device identity system.
 - Microphone, speech-to-text, language-model, text-to-speech, connectivity,

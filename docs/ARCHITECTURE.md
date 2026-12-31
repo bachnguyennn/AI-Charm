@@ -50,7 +50,7 @@ total. The frame copy does not allocate per frame.
 - `qr.rs`: offline QR encoder, quiet-zone renderer, and portfolio URL setting.
 - `animation.rs`: blink schedule and openness curve; callers provide elapsed
   `Duration`, which makes tests deterministic.
-- `gesture.rs`: double-tap detection for the firmware; built here only for tests.
+- `gesture.rs`: double-tap and hold detection for the firmware; built here only for tests.
 - `event.rs`, `state.rs`, `display.rs`: shared event enum, state transitions,
   and terminal display path.
 - `sprite.rs`: previous pixel-sprite renderer; not used by the current

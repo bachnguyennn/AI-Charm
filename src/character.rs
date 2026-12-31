@@ -10,8 +10,8 @@ const HOUR_MARKING_COUNT: usize = 12;
 const HOUR_MARKING_DISTANCE: i32 = 125;
 const HOUR_MARKING_RADIUS: i32 = 4;
 
-/// Draws the whole idle face except the eyes.
-#[allow(dead_code)] // used by the firmware; the simulator draws expressions
+/// Draws the whole idle face except the eyes, as a reference for the tests.
+#[cfg(test)]
 pub fn draw_character_base(buffer: &mut [u32], width: usize, height: usize) {
     draw_character_body(buffer, width, height);
     draw_idle_brows(buffer, width, height);

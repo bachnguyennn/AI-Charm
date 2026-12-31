@@ -2,7 +2,9 @@
 
 Shows Tick's blinking face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
 over the built-in USB serial port. Tick looks at your finger while you touch the
-screen. A double tap shows the portfolio QR code for 20 seconds. Audio, Wi-Fi,
+screen. Holding a finger still for half a second makes Tick listen; letting go
+makes it think, speak, and go idle, on fixed times because there is no audio or
+AI yet. A double tap shows the portfolio QR code for 20 seconds. Audio, Wi-Fi,
 and battery control are not configured.
 
 - `src/lcd.rs`: ST77916 display driver
