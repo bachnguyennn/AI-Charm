@@ -4,6 +4,8 @@
 // The renderer is shared with the desktop simulator.
 #[path = "../../src/animation.rs"]
 mod animation;
+#[path = "../../src/audio.rs"]
+mod audio;
 #[path = "../../src/character.rs"]
 mod character;
 #[allow(dead_code)]
@@ -24,29 +26,34 @@ mod state;
 
 mod expander;
 mod lcd;
+mod mic;
 mod panel_init;
+mod stack;
 mod touch;
 
 use animation::BlinkAnimator;
+use audio::{Loudness, VoiceMeter, dbfs};
 use character::draw_character_body;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
     delay::Delay,
-    dma_tx_buffer,
+    dma_rx_stream_buffer, dma_tx_buffer,
     gpio::{Level, Output, OutputConfig},
     i2c::master::{Config as I2cConfig, I2c},
+    i2s::master::I2s,
     main,
     psram::{Psram, PsramConfig, PsramMode},
     spi::master::Spi,
     time::{Duration, Instant},
 };
 use event::CharmEvent;
-use expression::{BOUNDS, draw_expression};
+use expression::{BOUNDS, Motion, draw_expression};
 use eyes::{LEFT_EYE, RIGHT_EYE};
 use gesture::GestureDetector;
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
+use mic::Mic;
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
 use state::{CharmState, handle_event, simulated_event};
 use touch::Touch;
@@ -59,6 +66,10 @@ const FRAME_TIME: Duration = Duration::from_micros(16_667); // 60 fps, like the 
 /// Longer than the simulator's 5 seconds, so there is time to scan the code.
 const QR_TIME: core::time::Duration = core::time::Duration::from_secs(20);
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
+const AUDIO_REPORT_INTERVAL: Duration = Duration::from_millis(250);
+/// After this many failed reads in a row the finger counts as lifted, so a
+/// broken touch controller cannot keep the microphone on.
+const MAX_TOUCH_FAILURES: u32 = 3;
 
 /// The only part of the face that changes between frames.
 const EXPRESSION: Area = Area {
@@ -70,6 +81,7 @@ const EXPRESSION: Area = Area {
 
 #[main]
 fn main() -> ! {
+    stack::mark();
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_log::init_usb!(peripherals);
     let started = Instant::now();
@@ -135,7 +147,12 @@ fn main() -> ! {
     let mut state = CharmState::Idle;
     let mut eyes = [LEFT_EYE, RIGHT_EYE];
     let start = core::time::Duration::ZERO;
-    draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, start, 1.0);
+    let motion = Motion {
+        now: start,
+        openness: 1.0,
+        voice: 0.0,
+    };
+    draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, motion);
     lcd.draw(frame, FULL_SCREEN).unwrap();
     backlight.set_high();
     info!("Tick on screen after {} ms", started.elapsed().as_millis());
@@ -158,6 +175,21 @@ fn main() -> ! {
     };
     let mut last_touch = None;
     let mut touch_errors = 0u32;
+    let mut touch_failures = 0u32;
+
+    let i2s = I2s::new(peripherals.I2S1, peripherals.DMA_CH1, mic::config()).unwrap();
+    let mut mic = Mic::new(
+        i2s.i2s_rx
+            .with_bclk(peripherals.GPIO15)
+            .with_ws(peripherals.GPIO2)
+            .with_din(peripherals.GPIO39)
+            .build(),
+        dma_rx_stream_buffer!(mic::BUFFER_BYTES, mic::CHUNK_BYTES),
+    );
+    let mut voice = VoiceMeter::default();
+    let mut loudness = Loudness::default();
+    let mut slowest_audio_frame = Duration::ZERO;
+    let mut audio_report_start = Instant::now();
 
     let mut qr_storage = EMPTY_QR_STORAGE;
     let qr_code = encode_portfolio_qr(&mut qr_storage).unwrap();
@@ -173,10 +205,14 @@ fn main() -> ! {
         let now = core::time::Duration::from_micros(animation_start.elapsed().as_micros());
 
         let position = match touch.as_mut().map(Touch::read) {
-            Some(Ok(position)) => position,
+            Some(Ok(position)) => {
+                touch_failures = 0;
+                position
+            }
             Some(Err(_)) => {
                 touch_errors += 1;
-                last_touch
+                touch_failures += 1;
+                last_touch.filter(|_| touch_failures < MAX_TOUCH_FAILURES)
             }
             None => None,
         };
@@ -199,6 +235,55 @@ fn main() -> ! {
             info!("{event:?}: now {state:?}");
             state_started_at = now;
         }
+
+        // The microphone runs only while a finger holds Tick.
+        let should_listen = state == CharmState::Listening && position.is_some();
+        if should_listen && !mic.is_running() {
+            mic.start();
+            voice.restart();
+            loudness = Loudness::default();
+            slowest_audio_frame = Duration::ZERO;
+            audio_report_start = Instant::now();
+            info!("Microphone on");
+        } else if !should_listen && mic.is_running() {
+            let stats = mic.stop();
+            let elapsed = stats.elapsed().as_micros();
+            info!(
+                "Microphone off after {} ms, {} us into the frame: {} samples, {} Hz, {} dropped buffers, {} slot",
+                elapsed / 1000,
+                frame_start.elapsed().as_micros(),
+                stats.samples,
+                stats.samples * 1_000_000 / elapsed.max(1),
+                stats.dropped,
+                if stats.right_slot { "right" } else { "left" }
+            );
+            info!(
+                "Audio work avg {} us, max {} us per frame; oldest sound shown after {} ms",
+                stats.busy.as_micros() / u64::from(stats.polls.max(1)),
+                stats.slowest.as_micros(),
+                stats.largest_backlog as u64 * 1000 / u64::from(mic::SAMPLE_RATE)
+                    + slowest_audio_frame.as_millis()
+            );
+        }
+        mic.poll(|block| {
+            if block.rms > loudness.rms {
+                loudness = block;
+            }
+            voice.update(block);
+        });
+        if mic.is_running() && audio_report_start.elapsed() >= AUDIO_REPORT_INTERVAL {
+            audio_report_start = Instant::now();
+            info!(
+                "Audio: loudest rms {:.5}, peak {:.5}, {:.1} dBFS, noise floor {:.1} dBFS, voice {:.2}",
+                loudness.rms,
+                loudness.peak,
+                dbfs(loudness.rms),
+                voice.noise_floor().unwrap_or(f32::NAN),
+                voice.level()
+            );
+            loudness = Loudness::default();
+        }
+
         let is_showing_qr = state == CharmState::ShowingQR;
         if is_showing_qr != was_showing_qr {
             frame.copy_from_slice(base);
@@ -216,12 +301,16 @@ fn main() -> ! {
                     None => eye.reset_gaze(),
                 }
             }
-            let openness = blink.update(now);
+            let motion = Motion {
+                now,
+                openness: blink.update(now),
+                voice: voice.level(),
+            };
             for y in EXPRESSION.top..EXPRESSION.bottom {
                 let row = y * WIDTH + EXPRESSION.left..y * WIDTH + EXPRESSION.right;
                 frame[row.clone()].copy_from_slice(&base[row]);
             }
-            draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, now, openness);
+            draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, motion);
             lcd.draw(frame, EXPRESSION).unwrap();
         }
 
@@ -229,6 +318,9 @@ fn main() -> ! {
         frames += 1;
         busy += work;
         slowest = slowest.max(work);
+        if mic.is_running() {
+            slowest_audio_frame = slowest_audio_frame.max(work);
+        }
         let window = report_start.elapsed();
         if window >= REPORT_INTERVAL {
             info!(
@@ -238,6 +330,8 @@ fn main() -> ! {
                 busy.as_micros() / u64::from(frames),
                 slowest.as_micros()
             );
+            let (stack_used, stack_size) = stack::usage();
+            info!("Stack: at most {stack_used} of {stack_size} bytes used");
             if touch_errors > 0 {
                 warn!("{touch_errors} touch reads failed");
                 touch_errors = 0;

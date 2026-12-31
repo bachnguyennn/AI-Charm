@@ -33,7 +33,7 @@ Waveshare documents LCD data pins GPIO46/45/42/41, clock GPIO40, chip select
 GPIO21, TE GPIO18, backlight GPIO5; LCD reset uses expander EXIO2. Touch uses
 SDA GPIO1, SCL GPIO3, interrupt GPIO4, reset EXIO1. Microphone signals are
 listed as WS GPIO2, SCK GPIO15, SD GPIO39. Speaker/DAC signals are DIN GPIO47,
-LRCK GPIO38, BCK GPIO48. The audio pins are documentation references only,
+LRCK GPIO38, BCK GPIO48. The speaker pins are documentation references only,
 not project firmware settings.
 
 ## LCD configuration used by the firmware
@@ -61,9 +61,42 @@ The schematic and vendor code agree on these. The firmware polls once per frame,
 so the interrupt pin (GPIO4) is not used. Coordinates match the screen without
 rotation or mirroring, confirmed by the user on 2026-12-31.
 
+## Microphone configuration used by the firmware
+
+I2S1 as master: WS GPIO2, SCK GPIO15, SD GPIO39, no MCLK. Philips format, 24-bit
+samples in 32-bit slots, 16 kHz, 1.024 MHz clock. The schematic and both vendor
+examples agree on the pins.
+
+The board revision may change the microphone, but not these settings:
+
+| | MSM261S4030H0R (older) | ICS-43434 (newer) |
+|---|---|---|
+| Format | I2S, 24 bits, 64 clocks per frame | Same |
+| 16 kHz allowed | Yes, clock 1.0 to 4.0 MHz | Yes, 6.25 to 18.75 kHz mode |
+| Slot | Right, L/R tied to 3.3 V in the schematic | Not published |
+
+The firmware reads both slots and uses the one with a signal. On this board that
+is the right one. Which microphone it has is still unknown.
+
+Measured on this board on 2026-12-31, during a 12.7 second hold:
+
+| Measurement | Result |
+|---|---|
+| Sample rate | 15,997 Hz |
+| Dropped audio buffers | 0 |
+| Audio work per frame | 220 us average, 450 us at most |
+| Oldest sound when it reaches the screen | 46 ms at most |
+| Frame rate | 60 fps; frame work 14.8 ms at most, limit 16.7 ms |
+| Internal RAM | 61 KB static, 16 KB of it for audio; 4.4 KB of stack at most |
+| Background noise | about -61 dBFS |
+| Voice | about -41 to -14 dBFS |
+
+Levels are measured after a 200 Hz high-pass filter. 0 dBFS is digital full
+scale, so these are not sound pressure levels.
+
 ## Not implemented or verified
 
-- No physical audio, Wi-Fi, battery, charging, or power tests.
+- No physical speaker, Wi-Fi, battery, charging, or power tests.
 - No confirmed board revision or physical schematic comparison.
 - No claims about usable battery percentage or runtime.
 
@@ -82,5 +115,7 @@ References:
 
 - [Waveshare product documentation](https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.85)
 - [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.85)
+- [MSM261S4030H0R datasheet](https://www.waveshare.com/w/upload/0/01/MSM261S4030H0R.pdf)
+- [ICS-43434 datasheet](https://cdn.sparkfun.com/assets/a/9/c/9/1/DS-000069-ICS-43434-v1.2.pdf)
 - [Waveshare SKU 28514 product page](https://www.waveshare.com/esp32-s3-touch-lcd-1.85.htm?sku=28514)
 - [Rust on ESP documentation](https://docs.espressif.com/projects/rust/)

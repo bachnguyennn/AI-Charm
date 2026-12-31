@@ -1,7 +1,7 @@
 use crate::animation::BlinkAnimator;
 use crate::character::draw_character_body;
 use crate::event::CharmEvent;
-use crate::expression::draw_expression;
+use crate::expression::{Motion, draw_expression};
 use crate::eyes::{LEFT_EYE, RIGHT_EYE};
 use crate::geometry::is_inside_display;
 use crate::qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
@@ -168,8 +168,13 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
             &background
         });
         if !is_showing_qr {
-            let openness = blink.update(now);
-            draw_expression(&mut buffer, WIDTH, HEIGHT, &state, &eyes, now, openness);
+            let motion = Motion {
+                now,
+                openness: blink.update(now),
+                // There is no microphone here, so Tick hears a made-up voice.
+                voice: (now.as_secs_f32() * 4.0).sin().max(0.0),
+            };
+            draw_expression(&mut buffer, WIDTH, HEIGHT, &state, &eyes, motion);
         }
         window.update_with_buffer(&buffer, WIDTH, HEIGHT)?;
     }

@@ -2,19 +2,22 @@
 
 Shows Tick's blinking face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
 over the built-in USB serial port. Tick looks at your finger while you touch the
-screen. Holding a finger still for half a second makes Tick listen; letting go
-makes it think, speak, and go idle, on fixed times because there is no audio or
-AI yet. A double tap shows the portfolio QR code for 20 seconds. Audio, Wi-Fi,
+screen. Holding a finger still for half a second turns on the microphone, and
+Tick moves with your voice. Letting go turns it off and makes Tick think, speak,
+and go idle, on fixed times because there is no AI or speaker output yet. A double tap shows the portfolio QR code for 20 seconds. The speaker, Wi-Fi,
 and battery control are not configured.
 
 - `src/lcd.rs`: ST77916 display driver
 - `src/touch.rs`: CST816 touch driver
+- `src/mic.rs`: I2S microphone driver
+- `src/stack.rs`: stack use measurement
 - `src/expander.rs`: LCD and touch reset lines
 - `src/panel_init.rs`: Waveshare's register setup for this panel variant
 - `src/main.rs`: pins, startup, and frame loop
 
-The face, QR code, states, and double-tap detection come from `../src/`, shared
-with the desktop simulator (`gesture.rs` is used only here, but tested there). Those files must stay free of
+The face, QR code, states, gestures, and audio measurements come from `../src/`,
+shared with the desktop simulator (`gesture.rs` and `audio.rs` are used only here,
+but tested there). Those files must stay free of
 `std`.
 
 This is a separate Cargo project. The desktop simulator in the repository root
@@ -34,6 +37,17 @@ cargo run --release
 `cargo run` flashes the board and opens the serial monitor; press Ctrl+C to
 exit. It writes the bootloader, partition table, and app, without erasing the
 whole flash.
+
+## Audio log
+
+While Tick listens, the serial log shows four lines per second: RMS and peak
+(1.0 is full scale), dBFS, the noise floor, and the voice level from 0 to 1. The
+first hold after a restart starts with about 0.3 seconds of calibration. Audio
+samples are never logged, saved, or sent.
+
+To make Tick react to quieter or louder voices, change `GATE_DB` and `RANGE_DB`
+in `../src/audio.rs`.
+
 ## Restore the factory firmware
 
 The backup is one full 16 MB image, stored outside this repository because it

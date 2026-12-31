@@ -214,16 +214,21 @@ pub fn draw_ellipse(
     // shortcut: overflows for radii above about 46,000 px, use i128 if ever needed
     let radius_x_squared = i64::from(radius_x) * i64::from(radius_x);
     let radius_y_squared = i64::from(radius_y) * i64::from(radius_y);
+    let mut half_width = 0;
     for y in top..=bottom {
         let dy = y - i64::from(center_y);
-        for x in left..=right {
-            let dx = x - i64::from(center_x);
-            if dx * dx * radius_y_squared + dy * dy * radius_x_squared
-                <= radius_x_squared * radius_y_squared
-            {
-                let index = y as usize * width + x as usize;
-                buffer[index] = color;
-            }
+        let limit = radius_x_squared * radius_y_squared - dy * dy * radius_x_squared;
+        while (half_width + 1) * (half_width + 1) * radius_y_squared <= limit {
+            half_width += 1;
+        }
+        while half_width * half_width * radius_y_squared > limit {
+            half_width -= 1;
+        }
+        let row_left = (i64::from(center_x) - half_width).max(left);
+        let row_right = (i64::from(center_x) + half_width).min(right);
+        if row_left <= row_right {
+            let row = y as usize * width;
+            buffer[row + row_left as usize..=row + row_right as usize].fill(color);
         }
     }
 }
@@ -281,7 +286,27 @@ pub const RIGHT_EYE: Eye = Eye {
 
 #[cfg(test)]
 mod tests {
-    use super::{EYE_WHITE, Eye, PUPIL_COLOR, draw_eye, draw_eyes};
+    use super::{EYE_WHITE, Eye, PUPIL_COLOR, draw_ellipse, draw_eye, draw_eyes};
+
+    #[test]
+    fn ellipses_fill_exactly_the_points_inside_the_equation() {
+        const SIZE: i32 = 40;
+        for center in [(20, 20), (2, 37), (-5, 20), (20, 45)] {
+            for radii in [(1, 1), (9, 9), (22, 30), (24, 5), (3, 17)] {
+                let mut drawn = vec![0; (SIZE * SIZE) as usize];
+                draw_ellipse(&mut drawn, 40, 40, center, radii, 1);
+
+                for y in 0..SIZE {
+                    for x in 0..SIZE {
+                        let (dx, dy) = (x - center.0, y - center.1);
+                        let (rx, ry) = (radii.0 * radii.0, radii.1 * radii.1);
+                        let inside = dx * dx * ry + dy * dy * rx <= rx * ry;
+                        assert_eq!(drawn[(y * SIZE + x) as usize] == 1, inside);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn new_eye_is_open() {

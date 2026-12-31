@@ -31,6 +31,8 @@
   confirmed against official hardware documentation, as was done for the LCD.
 - Keep firmware in `firmware/` as a separate Cargo project. It includes the
   renderer modules from `src/` by path, so both targets draw the same pixels.
+- The microphone runs only while a finger holds the screen. Audio stays in a
+  128 ms memory buffer; only measurements are logged, never samples.
 - Shared renderer modules use `core` and `libm` instead of `std`.
 - The desktop simulator must remain independently buildable without the ESP32
   toolchain.

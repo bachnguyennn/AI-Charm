@@ -11,8 +11,8 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Latest verified result: `cargo test` passed 50 tests covering state
-transitions, expressions, touch gestures, geometry boundaries, sprite clipping/scaling, clock and character
+Latest verified result: `cargo test` passed 59 tests covering state
+transitions, expressions, audio measurements, touch gestures, geometry boundaries, sprite clipping/scaling, clock and character
 layer rendering, eye behavior and gaze bounds, deterministic blink timing, and
 QR rendering with independent payload decoding.
 Formatting, `cargo check`, and `cargo clippy --all-targets` passed. Clippy
@@ -36,5 +36,5 @@ security.
 ## Not yet covered
 
 Interactive simulator behavior, expression layers, broader animation
-behavior, real audio, firmware, and physical hardware remain future test
+behavior, speaker output, firmware, and physical hardware remain future test
 targets.

@@ -1,4 +1,6 @@
 mod animation;
+#[cfg(test)] // used by the firmware, tested here
+mod audio;
 mod character;
 mod display;
 mod event;
