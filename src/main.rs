@@ -4,6 +4,8 @@ mod display;
 mod event;
 mod eyes;
 mod geometry;
+#[cfg(test)] // used by the firmware, tested here
+mod gesture;
 mod qr;
 mod simulator;
 mod sprite;

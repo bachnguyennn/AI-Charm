@@ -3,7 +3,7 @@ use crate::character::draw_character_base;
 use crate::event::CharmEvent;
 use crate::eyes::{LEFT_EYE, RIGHT_EYE, draw_eye};
 use crate::geometry::is_inside_display;
-use crate::qr::{draw_qr_code, encode_portfolio_qr};
+use crate::qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
 use crate::state::{CharmState, handle_event};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::time::{Duration, Instant};
@@ -31,7 +31,10 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
 
     draw_character_base(&mut buffer, WIDTH, HEIGHT);
     let background = buffer.clone();
-    let qr_code = encode_portfolio_qr()?;
+    let mut qr_storage = EMPTY_QR_STORAGE;
+    let qr_code = encode_portfolio_qr(&mut qr_storage).map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+    })?;
     let mut qr_background = background.clone();
     draw_qr_code(&mut qr_background, WIDTH, HEIGHT, &qr_code)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;

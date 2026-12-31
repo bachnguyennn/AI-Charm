@@ -1,5 +1,4 @@
-use qrcodegen::{QrCode, QrCodeEcc};
-use std::io;
+use qrcodegen_no_heap::{DataTooLong, QrCode, QrCodeEcc, Version};
 
 pub const PORTFOLIO_URL: &str = "https://bachnguyennn.github.io/";
 
@@ -7,10 +6,23 @@ const QR_DARK_COLOR: u32 = 0x001A_1210;
 const QR_LIGHT_COLOR: u32 = 0x00FF_FFFF;
 const QUIET_ZONE_MODULES: usize = 4;
 const MAX_QR_PIXELS: usize = 252;
+const MAX_VERSION: Version = Version::new(10);
 
-pub fn encode_portfolio_qr() -> Result<QrCode, io::Error> {
-    QrCode::encode_text(PORTFOLIO_URL, QrCodeEcc::High)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+/// Memory that holds an encoded QR code.
+pub type QrStorage = [u8; MAX_VERSION.buffer_len()];
+pub const EMPTY_QR_STORAGE: QrStorage = [0; MAX_VERSION.buffer_len()];
+
+pub fn encode_portfolio_qr(storage: &mut QrStorage) -> Result<QrCode<'_>, DataTooLong> {
+    QrCode::encode_text(
+        PORTFOLIO_URL,
+        &mut EMPTY_QR_STORAGE.clone(),
+        storage,
+        QrCodeEcc::High,
+        Version::MIN,
+        MAX_VERSION,
+        None,
+        true,
+    )
 }
 
 pub fn draw_qr_code(
@@ -58,12 +70,16 @@ pub fn draw_qr_code(
 
 #[cfg(test)]
 mod tests {
-    use super::{PORTFOLIO_URL, QR_DARK_COLOR, QR_LIGHT_COLOR, draw_qr_code, encode_portfolio_qr};
+    use super::{
+        EMPTY_QR_STORAGE, PORTFOLIO_URL, QR_DARK_COLOR, QR_LIGHT_COLOR, draw_qr_code,
+        encode_portfolio_qr,
+    };
     use quircs::Quirc;
 
     #[test]
     fn generated_portfolio_qr_decodes_to_the_configured_url() {
-        let qr_code = encode_portfolio_qr().unwrap();
+        let mut storage = EMPTY_QR_STORAGE;
+        let qr_code = encode_portfolio_qr(&mut storage).unwrap();
         let width = 360;
         let height = 360;
         let mut buffer = vec![0; width * height];
@@ -86,7 +102,8 @@ mod tests {
 
     #[test]
     fn renderer_preserves_pixels_outside_the_centered_qr_area() {
-        let qr_code = encode_portfolio_qr().unwrap();
+        let mut storage = EMPTY_QR_STORAGE;
+        let qr_code = encode_portfolio_qr(&mut storage).unwrap();
         let width = 360;
         let height = 360;
         let background = 0x0018_1818;
@@ -101,7 +118,8 @@ mod tests {
 
     #[test]
     fn renderer_rejects_short_framebuffers() {
-        let qr_code = encode_portfolio_qr().unwrap();
+        let mut storage = EMPTY_QR_STORAGE;
+        let qr_code = encode_portfolio_qr(&mut storage).unwrap();
         let mut short_buffer = vec![0; 10];
         assert!(draw_qr_code(&mut short_buffer, 360, 360, &qr_code).is_err());
 

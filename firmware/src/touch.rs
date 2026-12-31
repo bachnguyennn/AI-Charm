@@ -26,13 +26,13 @@ impl Touch {
     }
 
     /// Returns the touched screen position, or `None` when nothing touches it.
-    pub fn read(&mut self) -> Result<Option<(usize, usize)>, Error> {
+    pub fn read(&mut self) -> Result<Option<(i32, i32)>, Error> {
         let mut data = [0; 5];
         self.i2c
             .write_read(ADDRESS, &[FIRST_DATA_REGISTER], &mut data)?;
         let [points, x_high, x_low, y_high, y_low] = data;
-        let x = usize::from(u16::from_be_bytes([x_high & 0x0F, x_low]));
-        let y = usize::from(u16::from_be_bytes([y_high & 0x0F, y_low]));
-        Ok((points > 0 && x < WIDTH && y < HEIGHT).then_some((x, y)))
+        let x = i32::from(u16::from_be_bytes([x_high & 0x0F, x_low]));
+        let y = i32::from(u16::from_be_bytes([y_high & 0x0F, y_low]));
+        Ok((points > 0 && x < WIDTH as i32 && y < HEIGHT as i32).then_some((x, y)))
     }
 }

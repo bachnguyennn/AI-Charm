@@ -21,7 +21,7 @@ not the full product vision.
   an independent decoder test verifies its payload.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
   title indicator, and terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 40 passed.
+- Rust test suite: 43 passed.
 - Backend test suite: 8 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
@@ -30,9 +30,10 @@ not the full product vision.
   user confirmed colors, orientation, and Tick's blinking face on 2026-12-31.
 - Touch input across the whole screen, with Tick's eyes following the finger.
   Confirmed by the user on 2026-12-31.
+- Double tap on the board shows the portfolio QR code for 20 seconds, confirmed
+  by the user on 2026-12-31.
 
 ## In progress
-
 
 - Facial system: clock face, arms, gloves, static eyebrows and smile, eye
   whites, pupils, highlights, and blinking exist. State-driven expressions,
@@ -42,7 +43,7 @@ not the full product vision.
 
 ## Not implemented
 
-- In-window visual debug overlays and direct double-tap gesture recognition.
+- In-window visual debug overlays.
 - Microphone capture, speech recognition, language model, speech synthesis,
   and audio playback.
 - Rate limiting and device/client integration.

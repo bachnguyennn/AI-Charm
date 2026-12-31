@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 libm = "0.2.16"
 minifb = "0.29.1"
-qrcodegen = "1.8.0"
+qrcodegen-no-heap = "1.8.1"
 
 [dev-dependencies]
 quircs = "0.10.3"
