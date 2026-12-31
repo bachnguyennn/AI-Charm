@@ -5,9 +5,9 @@
 Intended board: Waveshare ESP32-S3-Touch-LCD-1.85, SKU 28514 (touch model).
 A connected board was checked over USB on 2026-12-31: ESP32-S3 revision v0.2,
 16 MB flash, 8 MB PSRAM. Its factory image is Waveshare's own
-`ESP32-S3-Touch-LCD-1.85-Test`, which confirms the board model. The board
-revision (V1, V2, or V2.1) has not been identified; Waveshare states that all
-three use the same programs. See [firmware/README.md](../firmware/README.md) for flashing and
+`ESP32-S3-Touch-LCD-1.85-Test`, which confirms the board model. The board is
+revision 2.1, read from its back by the user. Waveshare states that V1, V2, and V2.1
+use the same programs. See [firmware/README.md](../firmware/README.md) for flashing and
 factory restoration.
 
 Waveshare's current product documentation describes V1, V2, and V2.1 versions
@@ -75,7 +75,8 @@ The board revision may change the microphone, but not these settings:
 | Slot | Right, L/R tied to 3.3 V (V1 schematic) | Right, L/R tied to 3.3 V (V2.1 schematic) |
 
 The firmware reads both slots and uses the one with a signal. On this board that
-is the right one. Which microphone it has is still unknown.
+is the right one. The V2.1 schematic shows the
+ICS-43434.
 
 Measured on this board on 2026-12-31, during a 12.7 second hold:
 
@@ -110,7 +111,7 @@ No GPIO can mute or switch off the amplifier. The converter mutes itself after
 microphone uses I2S1 and DMA channel 1, the speaker I2S0 and DMA channel 2, and the
 LCD DMA channel 0, so they do not share anything.
 
-Measured on this board on 2026-12-31, with one recording of 2.5 seconds:
+Measured on this board on 2026-12-31, with recordings of 2.0 and 2.5 seconds:
 
 | Measurement | Result |
 |---|---|
@@ -122,7 +123,7 @@ Measured on this board on 2026-12-31, with one recording of 2.5 seconds:
 | Memory | 480,000 bytes of PSRAM for the recording; 48,256 bytes of internal DMA buffers for screen, microphone, and speaker; 12.1 KB of stack at most |
 | Room, letting go, voice | -84, -71, and -43 dBFS |
 
-The user heard the test tone and the repeated voice. Longer and louder recordings have
+Three recordings without speech were not played. The user heard the test tone and the repeated voice. Longer and louder recordings have
 not been measured.
 
 `I2C` and `UART` have similar connectors but carry 3.3 V. Never plug the speaker in
@@ -131,13 +132,14 @@ there.
 ## Battery: not connected, not tested
 
 Everything here comes from schematics and datasheets. The firmware uses no battery
-pin. **Read the version on the back of the board before connecting a battery.**
+pin. This board is revision 2.1. **Read the version on the back of any other board before
+connecting a battery.**
 
 | Marking | Charging current | 1000 mAh battery |
 |---|---|---|
 | None (V1) | 2 A (R8 = 82K) | **Do not charge it on this board.** 2C is twice the usual limit |
 | 2.0 | Not published, assume 2 A | **Do not charge it on this board** until R8 is known |
-| 2.1 | 0.5 A (R8 = 360K) | Fine if its datasheet allows 0.5 A or more |
+| 2.1 (**this board**) | 0.5 A (R8 = 360K) | Fine if its datasheet allows 0.5 A or more |
 
 Only the resistor R8 sets the current. Firmware cannot change it.
 
@@ -165,7 +167,7 @@ Runtime is unknown. It needs a measurement of the current at the battery connect
 ## Not implemented or verified
 
 - No physical Wi-Fi, battery, charging, or power tests.
-- No confirmed board revision or physical schematic comparison.
+- No physical comparison of the board with its schematic.
 - No claims about usable battery percentage or runtime.
 
 ## Before firmware work

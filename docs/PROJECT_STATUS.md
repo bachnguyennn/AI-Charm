@@ -51,8 +51,7 @@ not the full product vision.
   a tap, and loud speech. The adaptive gain was added after the user's test.
 - Battery: only researched, see [HARDWARE.md](HARDWARE.md). The screen dims and the
   animation slows down during sleep; nothing else saves power yet.
-- Hardware research: official board data has been consulted; physical board
-  revision is not identified.
+- Hardware research: official board data has been consulted. The board is revision 2.1.
 
 ## Not implemented
 
