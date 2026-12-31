@@ -3,7 +3,8 @@
 Tick is a desktop-first Rust simulator for a future wearable ESP32-S3
 companion. The current simulator uses `minifb` to render a 360 x 360 round
 display with an orange clock face, hour markings, cream eyes, and a
-time-driven blink, plus static eyebrows, a smile, and arms with cream gloves.
+time-driven blink, plus arms with cream gloves and different faces for idle,
+listening, thinking, and speaking.
 A separate FastAPI backend currently provides deterministic mock responses.
 
 ## Current features
@@ -11,13 +12,14 @@ A separate FastAPI backend currently provides deterministic mock responses.
 - Circular display geometry and clipped framebuffer rendering.
 - Reusable circle and ellipse drawing.
 - A clock face with twelve hour markings.
-- Static eyebrow, smile, arm, and glove layers.
+- Static arm and glove layers.
+- Idle, listening, thinking, and speaking expressions.
 - Eye state, bounded pupil gaze, pixelated pupils, and highlights.
 - Non-blocking, deterministic-testable blink animation.
 - Offline portfolio QR display with an independent decode test.
 - A local FastAPI mock API with request validation and no external AI calls.
 
-Features still planned include state-driven facial expressions, animated arms,
+Features still planned include expressions on the board, animated arms,
 in-window debug overlays, and real speech processing. Firmware in
 [firmware/](./firmware/README.md) draws Tick on the ESP32-S3 board's screen.
 
@@ -43,8 +45,9 @@ cargo run -- --terminal
 Simulator controls:
 
 - Hold/release **Space** or the left mouse button to simulate button input.
-- **Q** displays the configured portfolio QR code; **R** simulates a response;
-  **Enter** finishes it.
+- After you let go, Tick thinks for 3 seconds, speaks for 4, then goes idle.
+  **R** skips the thinking and **Enter** skips the speaking.
+- **Q** displays the configured portfolio QR code.
 - **Arrow keys** or mouse movement move the pupils; **C** centers their gaze.
 - **D** toggles the debug indicator in the window title.
 - The QR state automatically returns to Idle after five seconds.
@@ -115,10 +118,9 @@ Audio and Wi-Fi have not been implemented or tested. See
 
 ## Known limitations
 
-- Eye blinking is visible. Eyebrows and smile are static; expressive mouth
-  shapes and state-driven facial animation are not implemented yet.
-- The simulator's state controls are shortcuts; character expressions are not
-  yet state-dependent.
+- The simulator's state controls are shortcuts, and the speaking mouth follows a
+  fixed pattern because there is no audio yet.
+- Expressions are in the simulator only; the board always shows the idle face.
 - The backend is a mock. Its shared-secret authentication is a development
   boundary, not a substitute for a production device identity system.
 - Microphone, speech-to-text, language-model, text-to-speech, connectivity,

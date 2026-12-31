@@ -1,7 +1,7 @@
 use core::f32::consts::PI;
 
 const FACE_COLOR: u32 = 0x00FF_9838;
-const OUTLINE_COLOR: u32 = 0x0033_2119;
+pub const OUTLINE_COLOR: u32 = 0x0033_2119;
 const GLOVE_COLOR: u32 = 0x00FF_F4DE;
 const FACE_RADIUS: i32 = 145;
 const OUTLINE_THICKNESS: i32 = 6;
@@ -10,7 +10,16 @@ const HOUR_MARKING_COUNT: usize = 12;
 const HOUR_MARKING_DISTANCE: i32 = 125;
 const HOUR_MARKING_RADIUS: i32 = 4;
 
+/// Draws the whole idle face except the eyes.
+#[allow(dead_code)] // used by the firmware; the simulator draws expressions
 pub fn draw_character_base(buffer: &mut [u32], width: usize, height: usize) {
+    draw_character_body(buffer, width, height);
+    draw_idle_brows(buffer, width, height);
+    draw_smile(buffer, width, height);
+}
+
+/// Draws the parts that look the same in every expression.
+pub fn draw_character_body(buffer: &mut [u32], width: usize, height: usize) {
     draw_line(
         buffer,
         width,
@@ -36,7 +45,9 @@ pub fn draw_character_base(buffer: &mut [u32], width: usize, height: usize) {
         draw_circle(buffer, width, x, y, 9, OUTLINE_COLOR);
         draw_circle(buffer, width, x, y, 7, GLOVE_COLOR);
     }
+}
 
+pub fn draw_idle_brows(buffer: &mut [u32], width: usize, height: usize) {
     draw_line(
         buffer,
         width,
@@ -55,7 +66,6 @@ pub fn draw_character_base(buffer: &mut [u32], width: usize, height: usize) {
         3,
         OUTLINE_COLOR,
     );
-    draw_smile(buffer, width, height);
 }
 
 pub fn draw_clock_face(buffer: &mut [u32], width: usize, height: usize) {
@@ -125,7 +135,7 @@ fn draw_circle(
     }
 }
 
-fn draw_smile(buffer: &mut [u32], width: usize, height: usize) {
+pub fn draw_smile(buffer: &mut [u32], width: usize, height: usize) {
     for dx in (-24..=24).step_by(2) {
         let progress = dx as f32 / 24.0;
         let y = 204 + libm::roundf(10.0 * (1.0 - progress * progress)) as i32;
@@ -141,7 +151,7 @@ fn draw_smile(buffer: &mut [u32], width: usize, height: usize) {
     }
 }
 
-fn draw_line(
+pub fn draw_line(
     buffer: &mut [u32],
     width: usize,
     height: usize,

@@ -1,4 +1,5 @@
 use crate::event::CharmEvent;
+use core::time::Duration;
 
 #[derive(Debug, PartialEq)]
 pub enum CharmState {
@@ -29,9 +30,37 @@ pub fn handle_event(state: &mut CharmState, event: CharmEvent) -> bool {
     }
 }
 
+/// Stands in for the backend and speaker, so a conversation finishes by itself.
+/// shortcut: fixed times, replace when real responses and audio exist
+pub fn simulated_event(state: &CharmState, elapsed: Duration) -> Option<CharmEvent> {
+    match state {
+        CharmState::Thinking if elapsed >= Duration::from_secs(3) => {
+            Some(CharmEvent::ResponseReceived)
+        }
+        CharmState::Speaking if elapsed >= Duration::from_secs(4) => {
+            Some(CharmEvent::AudioFinished)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_finishes_by_itself_after_the_button_is_released() {
+        let mut state = CharmState::Thinking;
+        let second = Duration::from_secs(1);
+
+        assert_eq!(simulated_event(&state, second), None);
+        for expected in [CharmState::Speaking, CharmState::Idle] {
+            let event = simulated_event(&state, second * 4).unwrap();
+            assert!(handle_event(&mut state, event));
+            assert_eq!(state, expected);
+        }
+        assert_eq!(simulated_event(&state, second * 60), None);
+    }
 
     #[test]
     fn button_pressed_from_idle_enters_listening() {

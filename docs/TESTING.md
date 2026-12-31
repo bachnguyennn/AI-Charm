@@ -11,8 +11,8 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Latest verified result: `cargo test` passed 43 tests covering state
-transitions, double-tap detection, geometry boundaries, sprite clipping/scaling, clock and character
+Latest verified result: `cargo test` passed 47 tests covering state
+transitions, expressions, double-tap detection, geometry boundaries, sprite clipping/scaling, clock and character
 layer rendering, eye behavior and gaze bounds, deterministic blink timing, and
 QR rendering with independent payload decoding.
 Formatting, `cargo check`, and `cargo clippy --all-targets` passed. Clippy

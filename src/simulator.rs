@@ -1,11 +1,13 @@
 use crate::animation::BlinkAnimator;
-use crate::character::draw_character_base;
+use crate::character::draw_character_body;
 use crate::event::CharmEvent;
-use crate::eyes::{LEFT_EYE, RIGHT_EYE, draw_eye};
+use crate::expression::draw_expression;
+use crate::eyes::{LEFT_EYE, RIGHT_EYE};
 use crate::geometry::is_inside_display;
 use crate::qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
-use crate::state::{CharmState, handle_event};
+use crate::state::{CharmState, handle_event, simulated_event};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use std::mem::discriminant;
 use std::time::{Duration, Instant};
 
 const WIDTH: usize = 360;
@@ -29,7 +31,7 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    draw_character_base(&mut buffer, WIDTH, HEIGHT);
+    draw_character_body(&mut buffer, WIDTH, HEIGHT);
     let background = buffer.clone();
     let mut qr_storage = EMPTY_QR_STORAGE;
     let qr_code = encode_portfolio_qr(&mut qr_storage).map_err(|error| {
@@ -44,7 +46,8 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
     let mut space_was_down = false;
     let mut mouse_was_down = false;
     let mut last_mouse_pos = None;
-    let mut qr_started_at = None;
+    let mut last_state = discriminant(&state);
+    let mut state_started_at = Duration::ZERO;
     let start_time = Instant::now();
     let mut blink = BlinkAnimator::new(0x5449_434B);
     update_title(&mut window, &state, debug_enabled);
@@ -146,14 +149,17 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let now = start_time.elapsed();
-        if matches!(&state, CharmState::ShowingQR) {
-            let shown_at = qr_started_at.get_or_insert(now);
-            if now.saturating_sub(*shown_at) >= Duration::from_secs(5) {
-                transition(&mut window, &mut state, CharmEvent::Timeout, debug_enabled);
-                qr_started_at = None;
-            }
-        } else {
-            qr_started_at = None;
+        if discriminant(&state) != last_state {
+            last_state = discriminant(&state);
+            state_started_at = now;
+        }
+        let elapsed = now.saturating_sub(state_started_at);
+        let event = match &state {
+            CharmState::ShowingQR if elapsed >= Duration::from_secs(5) => Some(CharmEvent::Timeout),
+            state => simulated_event(state, elapsed),
+        };
+        if let Some(event) = event {
+            transition(&mut window, &mut state, event, debug_enabled);
         }
         let is_showing_qr = matches!(&state, CharmState::ShowingQR);
         buffer.copy_from_slice(if is_showing_qr {
@@ -163,9 +169,7 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         });
         if !is_showing_qr {
             let openness = blink.update(now);
-            for eye in &eyes {
-                draw_eye(&mut buffer, WIDTH, HEIGHT, eye, openness);
-            }
+            draw_expression(&mut buffer, WIDTH, HEIGHT, &state, &eyes, now, openness);
         }
         window.update_with_buffer(&buffer, WIDTH, HEIGHT)?;
     }

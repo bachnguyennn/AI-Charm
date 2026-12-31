@@ -23,14 +23,15 @@ backend/
 
 1. `simulator` allocates a 360 x 360 `u32` base frame and builds the dark
    circular display mask.
-2. `character::draw_character_base` draws the clock face, outline, hour
-   markings, static brows and smile, arms, and gloves.
+2. `character::draw_character_body` draws the clock face, outline, hour
+   markings, arms, and gloves.
 3. Each frame copies the static base into a reusable working buffer.
 4. The portfolio QR is generated once at startup and cached as a frame.
    Entering `ShowingQR` selects that frame instead of the character scene.
 5. `BlinkAnimator` derives eye openness from elapsed monotonic time; keyboard
    and mouse input can also update gaze and state transitions.
-6. `eyes::draw_eye` draws eye outline, cream white, bounded pixel pupil, and
+6. `expression::draw_expression` draws the brows and mouth for the current state,
+   then calls `eyes::draw_eye`, which draws eye outline, cream white, bounded pixel pupil, and
    highlight; the simulator submits the buffer through minifb.
 
 There are three persistent 360 x 360 `u32` buffers: the character background,
@@ -44,6 +45,7 @@ total. The frame copy does not allocate per frame.
   and mouse controls, state shortcuts, and title-based debug status.
 - `geometry.rs`: 360 x 360 circular-display point test.
 - `character.rs`: static character layers and reusable circle/line primitives.
+- `expression.rs`: brows, mouth, and eyes for each state, over the character body.
 - `eyes.rs`: eye state/methods, gaze clamping, ellipse and pixel-layer drawing.
 - `qr.rs`: offline QR encoder, quiet-zone renderer, and portfolio URL setting.
 - `animation.rs`: blink schedule and openness curve; callers provide elapsed
@@ -60,7 +62,6 @@ total. The frame copy does not allocate per frame.
 ## Boundaries
 
 The simulator currently communicates state and debug information in its
-window title; it does not yet draw state-dependent expressions or an in-window
-debug overlay. The backend is not part of the simulator's runtime dependency.
+window title and face; it does not yet draw an in-window debug overlay. The backend is not part of the simulator's runtime dependency.
 Hardware drivers, networking, audio, and cloud services must remain isolated
 from the desktop renderer and are not implemented.

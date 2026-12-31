@@ -183,7 +183,7 @@ pub fn draw_eye(buffer: &mut [u32], width: usize, height: usize, eye: &Eye, open
     );
 }
 
-fn draw_ellipse(
+pub fn draw_ellipse(
     buffer: &mut [u32],
     width: usize,
     height: usize,

@@ -2,6 +2,7 @@ mod animation;
 mod character;
 mod display;
 mod event;
+mod expression;
 mod eyes;
 mod geometry;
 #[cfg(test)] // used by the firmware, tested here

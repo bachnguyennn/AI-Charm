@@ -21,7 +21,7 @@ not the full product vision.
   an independent decoder test verifies its payload.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
   title indicator, and terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 43 passed.
+- Rust test suite: 47 passed.
 - Backend test suite: 8 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
@@ -35,9 +35,8 @@ not the full product vision.
 
 ## In progress
 
-- Facial system: clock face, arms, gloves, static eyebrows and smile, eye
-  whites, pupils, highlights, and blinking exist. State-driven expressions,
-  mouth animation, and arm animation remain.
+- Facial system: the simulator shows idle, listening, thinking, and speaking
+  faces. They are not on the board yet, and arm animation remains.
 - Hardware research: official board data has been consulted; physical board
   revision is not identified.
 
