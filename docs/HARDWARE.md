@@ -33,8 +33,8 @@ Waveshare documents LCD data pins GPIO46/45/42/41, clock GPIO40, chip select
 GPIO21, TE GPIO18, backlight GPIO5; LCD reset uses expander EXIO2. Touch uses
 SDA GPIO1, SCL GPIO3, interrupt GPIO4, reset EXIO1. Microphone signals are
 listed as WS GPIO2, SCK GPIO15, SD GPIO39. Speaker/DAC signals are DIN GPIO47,
-LRCK GPIO38, BCK GPIO48. The touch and audio pins are documentation references
-only, not project firmware settings.
+LRCK GPIO38, BCK GPIO48. The audio pins are documentation references only,
+not project firmware settings.
 
 ## LCD configuration used by the firmware
 
@@ -51,10 +51,19 @@ Waveshare ships two panel variants with different register setups. This board's
 panel ID reads `00 02 7F 7F`. The firmware supports only that variant and leaves
 the screen off for any other ID. The tearing signal (GPIO18) is not used.
 
+The user confirmed colors, orientation, edge alignment, and Tick's face on the
+physical screen on 2026-12-31.
+
+## Touch configuration used by the firmware
+
+CST816 at I2C address 0x15 (chip ID `0xB5`), SDA GPIO1, SCL GPIO3, reset EXIO1.
+The schematic and vendor code agree on these. The firmware polls once per frame,
+so the interrupt pin (GPIO4) is not used. Coordinates match the screen without
+rotation or mirroring, confirmed by the user on 2026-12-31.
+
 ## Not implemented or verified
 
-- No visual confirmation of the LCD picture yet; only serial logs were checked.
-- No physical touch, audio, Wi-Fi, battery, charging, or power tests.
+- No physical audio, Wi-Fi, battery, charging, or power tests.
 - No confirmed board revision or physical schematic comparison.
 - No claims about usable battery percentage or runtime.
 

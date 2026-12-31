@@ -110,7 +110,7 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and
 
 The intended target is the Waveshare ESP32-S3-Touch-LCD-1.85, SKU 28514.
 The LCD firmware is described in [firmware/README.md](./firmware/README.md).
-Touch, audio, and Wi-Fi have not been implemented or tested. See
+Audio and Wi-Fi have not been implemented or tested. See
 [docs/HARDWARE.md](./docs/HARDWARE.md) before beginning hardware work.
 
 ## Known limitations

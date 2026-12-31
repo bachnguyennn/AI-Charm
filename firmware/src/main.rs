@@ -12,9 +12,11 @@ mod eyes;
 #[path = "../../src/geometry.rs"]
 mod geometry;
 
+mod expander;
 mod lcd;
 mod panel_init;
 mod test_pattern;
+mod touch;
 
 use animation::BlinkAnimator;
 use character::draw_character_base;
@@ -32,7 +34,8 @@ use esp_hal::{
 };
 use eyes::{LEFT_EYE, RIGHT_EYE, draw_eye};
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
-use log::{error, info};
+use log::{error, info, warn};
+use touch::Touch;
 
 // App descriptor required by the ESP-IDF bootloader.
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -84,7 +87,8 @@ fn main() -> ! {
         .unwrap()
         .with_sda(peripherals.GPIO11)
         .with_scl(peripherals.GPIO10);
-    lcd::reset_panel(&mut i2c).expect("LCD reset through the I2C expander failed");
+    expander::pulse_reset(&mut i2c, expander::LCD_RESET)
+        .expect("LCD reset through the I2C expander failed");
 
     let mut spi = Spi::new(peripherals.SPI2, lcd::id_read_config())
         .unwrap()
@@ -129,6 +133,26 @@ fn main() -> ! {
     lcd.draw(frame, FULL_SCREEN).unwrap();
     info!("Full screen sent in {} us", started.elapsed().as_micros());
 
+    let touch_i2c = I2c::new(peripherals.I2C1, I2cConfig::default())
+        .unwrap()
+        .with_sda(peripherals.GPIO1)
+        .with_scl(peripherals.GPIO3);
+    let mut touch = match expander::pulse_reset(&mut i2c, expander::TOUCH_RESET)
+        .and_then(|()| Touch::new(touch_i2c))
+    {
+        Ok((touch, id)) => {
+            info!("Touch chip ID: {id:#04x}");
+            Some(touch)
+        }
+        Err(error) => {
+            error!("Touch is off, the controller did not answer: {error:?}");
+            None
+        }
+    };
+    let mut eyes = [LEFT_EYE, RIGHT_EYE];
+    let mut last_touch = None;
+    let mut touch_errors = 0u32;
+
     let mut blink = BlinkAnimator::new(0x5449_434B);
     let animation_start = Instant::now();
     let mut report_start = animation_start;
@@ -141,10 +165,33 @@ fn main() -> ! {
             let row = y * WIDTH + EYES.left..y * WIDTH + EYES.right;
             frame[row.clone()].copy_from_slice(&base[row]);
         }
-        for eye in [&LEFT_EYE, &RIGHT_EYE] {
+        for eye in &eyes {
             draw_eye(frame, WIDTH, HEIGHT, eye, openness);
         }
         lcd.draw(frame, EYES).unwrap();
+
+        if let Some(touch) = &mut touch {
+            match touch.read() {
+                Ok(position) => {
+                    match (last_touch, position) {
+                        (None, Some((x, y))) => info!("Touch down at x={x} y={y}"),
+                        (Some((x, y)), None) => info!("Touch up, last at x={x} y={y}"),
+                        _ => {}
+                    }
+                    for eye in &mut eyes {
+                        match position {
+                            // Same gaze scale as the simulator's mouse.
+                            Some((x, y)) => {
+                                eye.look_at((x as i32 - eye.x) / 4, (y as i32 - eye.y) / 4)
+                            }
+                            None => eye.reset_gaze(),
+                        }
+                    }
+                    last_touch = position;
+                }
+                Err(_) => touch_errors += 1,
+            }
+        }
 
         let work = frame_start.elapsed();
         frames += 1;
@@ -159,6 +206,10 @@ fn main() -> ! {
                 busy.as_micros() / u64::from(frames),
                 slowest.as_micros()
             );
+            if touch_errors > 0 {
+                warn!("{touch_errors} touch reads failed");
+                touch_errors = 0;
+            }
             report_start = Instant::now();
             (frames, slowest, busy) = (0, Duration::ZERO, Duration::ZERO);
         }

@@ -8,7 +8,6 @@ use esp_hal::{
     Blocking,
     delay::Delay,
     dma::DmaTxBuf,
-    i2c::master::I2c,
     spi::{
         Error,
         master::{Address, Command, Config, DataMode, Spi, SpiDma},
@@ -21,11 +20,6 @@ pub const HEIGHT: usize = 360;
 
 const ROWS_PER_TRANSFER: usize = 40;
 pub const TRANSFER_BYTES: usize = WIDTH * ROWS_PER_TRANSFER * 2;
-
-const EXPANDER_ADDRESS: u8 = 0x20;
-const EXPANDER_OUTPUT: u8 = 0x01;
-const EXPANDER_CONFIG: u8 = 0x03;
-const LCD_RESET_BIT: u8 = 1 << 1; // EXIO2
 
 const OPCODE_WRITE: u16 = 0x02;
 const OPCODE_READ: u16 = 0x0B;
@@ -48,28 +42,6 @@ pub const FULL_SCREEN: Area = Area {
     right: WIDTH,
     bottom: HEIGHT,
 };
-
-/// Resets the panel through the I2C expander, leaving its other pins alone.
-pub fn reset_panel(i2c: &mut I2c<'_, Blocking>) -> Result<(), esp_hal::i2c::master::Error> {
-    let delay = Delay::new();
-    let mut register = [0];
-    i2c.write_read(EXPANDER_ADDRESS, &[EXPANDER_OUTPUT], &mut register)?;
-    let released = register[0] | LCD_RESET_BIT;
-    i2c.write(EXPANDER_ADDRESS, &[EXPANDER_OUTPUT, released])?;
-    i2c.write_read(EXPANDER_ADDRESS, &[EXPANDER_CONFIG], &mut register)?;
-    i2c.write(
-        EXPANDER_ADDRESS,
-        &[EXPANDER_CONFIG, register[0] & !LCD_RESET_BIT],
-    )?;
-    i2c.write(
-        EXPANDER_ADDRESS,
-        &[EXPANDER_OUTPUT, released & !LCD_RESET_BIT],
-    )?;
-    delay.delay_millis(10);
-    i2c.write(EXPANDER_ADDRESS, &[EXPANDER_OUTPUT, released])?;
-    delay.delay_millis(120);
-    Ok(())
-}
 
 /// Reads the panel ID the way Waveshare's example does: slowly, on SIO1.
 pub fn read_panel_id(spi: &mut Spi<'_, Blocking>) -> Result<[u8; 4], Error> {

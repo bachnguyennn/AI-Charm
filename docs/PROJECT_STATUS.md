@@ -25,13 +25,14 @@ not the full product vision.
 - Backend test suite: 8 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
+- LCD output at 60 fps with about 8 ms of work per frame, using 1,036,800 bytes
+  of PSRAM for two frames and 28,800 bytes of internal RAM for transfers. The
+  user confirmed colors, orientation, and Tick's blinking face on 2026-12-31.
+- Touch input across the whole screen, with Tick's eyes following the finger.
+  Confirmed by the user on 2026-12-31.
 
 ## In progress
 
-- LCD output: the firmware sends test pictures and Tick's blinking face without
-  errors, at 60 fps with about 7.4 ms of work per frame. It uses 1,036,800 bytes
-  of PSRAM for two frames and 28,800 bytes of internal RAM for transfers. The
-  picture on the physical screen has not been visually confirmed.
 
 - Facial system: clock face, arms, gloves, static eyebrows and smile, eye
   whites, pupils, highlights, and blinking exist. State-driven expressions,
@@ -45,7 +46,7 @@ not the full product vision.
 - Microphone capture, speech recognition, language model, speech synthesis,
   and audio playback.
 - Rate limiting and device/client integration.
-- ESP32 touch, audio, and battery support, and Wi-Fi provisioning.
+- ESP32 audio and battery support, and Wi-Fi provisioning.
 - Cloud deployment and pricing validation.
 
 ## Validation and limits

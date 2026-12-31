@@ -1,8 +1,8 @@
 # Tick firmware
 
 Shows Tick's blinking face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
-over the built-in USB serial port. Touch, audio, Wi-Fi, and battery control are
-not configured.
+over the built-in USB serial port. Tick looks at your finger while you touch the
+screen. Audio, Wi-Fi, and battery control are not configured.
 
 At every start it shows red, green, blue, white, and black for 2 seconds each,
 then a geometry pattern for 10 seconds, then Tick. In the pattern, red is at the
@@ -10,6 +10,8 @@ top, green right, blue at the bottom, and yellow left, with a white rim and no
 magenta visible.
 
 - `src/lcd.rs`: ST77916 display driver
+- `src/touch.rs`: CST816 touch driver
+- `src/expander.rs`: LCD and touch reset lines
 - `src/panel_init.rs`: Waveshare's register setup for this panel variant
 - `src/test_pattern.rs`: screen test pictures
 - `src/main.rs`: pins, startup, and frame loop
