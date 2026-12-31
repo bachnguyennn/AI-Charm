@@ -1,7 +1,20 @@
 # Frame time budget
 
 Limits for the redesigned face on the board. **M** is measured, **E** is an
-estimate. The redesign itself has not run on the board yet.
+estimate. Sections 1 to 7 were written before the redesign ran on the board.
+
+**Measured on the board, 2026-12-31**, all at 60 fps:
+
+| Case | Frame work |
+|---|---|
+| Idle | 6.0 ms average, 6.9 ms longest |
+| Falling asleep | 6.8 ms longest |
+| Sleeping | 5.3 ms average |
+| Happy for 1.5 s after the start | 14.6 ms longest, about 14 ms average (calculated) |
+| QR code in and out | 33 ms once each (was 67 and 64 ms) |
+
+Happy is the most expensive face so far, with 2 ms to spare: its arched eyes need
+the most arithmetic. Measure Excited before using it.
 
 ## 1. Cost model
 

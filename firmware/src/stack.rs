@@ -16,6 +16,9 @@ fn lowest() -> *mut u32 {
 }
 
 /// Marks the unused stack. Call once, early in `main`.
+// Inlined, `here` would be inside the large frame of `main`, and the marks would
+// overwrite its other variables.
+#[inline(never)]
 pub fn mark() {
     let here = 0u32;
     let end = (&raw const here).wrapping_byte_sub(1024);

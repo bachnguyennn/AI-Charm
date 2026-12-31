@@ -40,9 +40,11 @@ not the full product vision.
 
 ## In progress
 
-- Redesigned face on the board: the firmware builds with it but has not been
-  flashed, so its speed, colors, and picture there are not verified. The board
-  results above are from the old clock face.
+- Redesigned face on the board: flashed on 2026-12-31 and running at 60 fps, with
+  one 518,400 byte frame in PSRAM; times are in
+  [design/performance.md](design/performance.md). Its picture, colors, and
+  listening on the board are not confirmed by the user yet. The board results
+  above are from the old clock face.
 - Hardware research: official board data has been consulted; physical board
   revision is not identified.
 
