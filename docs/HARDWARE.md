@@ -123,7 +123,8 @@ Measured on this board on 2026-12-31, with recordings of 2.0 and 2.5 seconds:
 | Memory | 480,000 bytes of PSRAM for the recording; 48,256 bytes of internal DMA buffers for screen, microphone, and speaker; 12.1 KB of stack at most |
 | Room, letting go, voice | -84, -71, and -43 dBFS |
 
-Three recordings without speech were not played. The user heard the test tone and the repeated voice. Longer and louder recordings have
+Four recordings without speech were not played. The user heard the test tone and the
+repeated voice. Longer and louder recordings have
 not been measured.
 
 `I2C` and `UART` have similar connectors but carry 3.3 V. Never plug the speaker in
