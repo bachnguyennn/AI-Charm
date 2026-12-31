@@ -33,8 +33,19 @@
   confirmed against official hardware documentation, as was done for the LCD.
 - Keep firmware in `firmware/` as a separate Cargo project. It includes the
   renderer modules from `src/` by path, so both targets draw the same pixels.
-- The microphone runs only while a finger holds the screen. Audio stays in a
-  128 ms memory buffer; only measurements are logged, never samples.
+- The microphone runs only while a finger holds the screen, and never while Tick
+  speaks. One recording of at most 15 seconds stays in PSRAM until it was played and
+  is then erased, like the DMA buffers. Only measurements are logged, never samples.
+- The mouth is worked out from the samples that leave the speaker at that moment, so
+  it cannot drift away from the sound.
+- Playback uses one gain for the whole recording instead of changing it all the time,
+  so it adds no pumping. The limits follow the measured noise of the room. There is no
+  noise gate, because no measurement or listening test has shown a need for one.
+- A gap in the sound stops playback and shows the worried face. Starting again in the
+  middle would click.
+- `Recording` and `Playback` only know samples in memory. Speech from an AI can later
+  use the same player without a change to the driver or the mouth.
+- No battery pin is used until the board revision and a battery have been checked.
 - Shared renderer modules use `core` and `libm` instead of `std`.
 - The desktop simulator must remain independently buildable without the ESP32
   toolchain.

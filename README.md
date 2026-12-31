@@ -122,15 +122,15 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and
 ## Hardware
 
 The intended target is the Waveshare ESP32-S3-Touch-LCD-1.85, SKU 28514.
-The firmware (screen, touch, and microphone) is described in [firmware/README.md](./firmware/README.md).
-The speaker and Wi-Fi have not been implemented or tested. See
-[docs/HARDWARE.md](./docs/HARDWARE.md) before beginning hardware work.
+The firmware (screen, touch, microphone, and speaker) is described in [firmware/README.md](./firmware/README.md).
+Hold the screen, speak, and let go: Tick repeats what you said. Wi-Fi and battery
+use are not implemented. **Read [docs/HARDWARE.md](./docs/HARDWARE.md) before
+connecting a battery:** older boards charge it too fast.
 
 ## Known limitations
 
-- The simulator's state controls are shortcuts, and the speaking mouth follows a
-  fixed pattern because there is no audio output yet. The simulator has no
-  microphone, so its listening face follows a made-up voice.
+- The simulator's state controls are shortcuts. It has no microphone or speaker,
+  so its listening and speaking faces follow a made-up voice.
 - The backend is a mock. Its shared-secret authentication is a development
   boundary, not a substitute for a production device identity system.
 - Speech-to-text, language-model, text-to-speech, and connectivity features are

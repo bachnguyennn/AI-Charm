@@ -33,8 +33,7 @@ Waveshare documents LCD data pins GPIO46/45/42/41, clock GPIO40, chip select
 GPIO21, TE GPIO18, backlight GPIO5; LCD reset uses expander EXIO2. Touch uses
 SDA GPIO1, SCL GPIO3, interrupt GPIO4, reset EXIO1. Microphone signals are
 listed as WS GPIO2, SCK GPIO15, SD GPIO39. Speaker/DAC signals are DIN GPIO47,
-LRCK GPIO38, BCK GPIO48. The speaker pins are documentation references only,
-not project firmware settings.
+LRCK GPIO38, BCK GPIO48.
 
 ## LCD configuration used by the firmware
 
@@ -73,7 +72,7 @@ The board revision may change the microphone, but not these settings:
 |---|---|---|
 | Format | I2S, 24 bits, 64 clocks per frame | Same |
 | 16 kHz allowed | Yes, clock 1.0 to 4.0 MHz | Yes, 6.25 to 18.75 kHz mode |
-| Slot | Right, L/R tied to 3.3 V in the schematic | Not published |
+| Slot | Right, L/R tied to 3.3 V (V1 schematic) | Right, L/R tied to 3.3 V (V2.1 schematic) |
 
 The firmware reads both slots and uses the one with a signal. On this board that
 is the right one. Which microphone it has is still unknown.
@@ -94,9 +93,78 @@ Measured on this board on 2026-12-31, during a 12.7 second hold:
 Levels are measured after a 200 Hz high-pass filter. 0 dBFS is digital full
 scale, so these are not sound pressure levels.
 
+## Speaker configuration used by the firmware
+
+| Item | Value | Evidence |
+|---|---|---|
+| Pins | I2S0 as master: DIN GPIO47, LRCK GPIO38, BCK GPIO48, no MCLK | Schematic, both vendor examples |
+| Converter | PCM5101A, Philips format (FMT tied low), never muted by a pin (XSMT tied high) | Schematic, TI datasheet |
+| Clock | 1.024 MHz: at 16 kHz the converter only accepts 64 clocks per sample | TI datasheet, table 11 |
+| Format | 16-bit samples in 32-bit slots, the same sound on both sides | |
+| Amplifier | APA2068, always on: SHUTDOWN tied high, MUTE tied low | Schematic, Anpec datasheet |
+| Volume | Trimmer (small knob) beside the USB port. +14 dB at most; more than a quarter of its range is silent | Schematic, Anpec datasheet |
+| Connector | 4 pins, marked `SPK`, for the included 8 ohm 2 W speaker | Schematic, vendor picture |
+
+No GPIO can mute or switch off the amplifier. The converter mutes itself after
+1024 silent samples, so the firmware sends silence before it stops the clock. The
+microphone uses I2S1 and DMA channel 1, the speaker I2S0 and DMA channel 2, and the
+LCD DMA channel 0, so they do not share anything.
+
+Measured on this board on 2026-12-31, with one recording of 2.5 seconds:
+
+| Measurement | Result |
+|---|---|
+| Recording | 15,993 Hz, 0 dropped buffers, 0 clipped samples |
+| Playback | 15,989 Hz, no gaps |
+| From letting go to sound | 650 ms, of which 600 ms are Tick thinking on purpose |
+| Audio work per frame | Recording 515 us average, 950 us at most; playback 250 and 395 us |
+| Frame rate | 60 fps; frame work 14.0 ms at most in a conversation, limit 16.7 ms |
+| Memory | 480,000 bytes of PSRAM for the recording; 48,256 bytes of internal DMA buffers for screen, microphone, and speaker; 12.1 KB of stack at most |
+| Room, letting go, voice | -84, -71, and -43 dBFS |
+
+The user heard the test tone and the repeated voice. Longer and louder recordings have
+not been measured.
+
+`I2C` and `UART` have similar connectors but carry 3.3 V. Never plug the speaker in
+there.
+
+## Battery: not connected, not tested
+
+Everything here comes from schematics and datasheets. The firmware uses no battery
+pin. **Read the version on the back of the board before connecting a battery.**
+
+| Marking | Charging current | 1000 mAh battery |
+|---|---|---|
+| None (V1) | 2 A (R8 = 82K) | **Do not charge it on this board.** 2C is twice the usual limit |
+| 2.0 | Not published, assume 2 A | **Do not charge it on this board** until R8 is known |
+| 2.1 | 0.5 A (R8 = 360K) | Fine if its datasheet allows 0.5 A or more |
+
+Only the resistor R8 sets the current. Firmware cannot change it.
+
+| Item | Value |
+|---|---|
+| Battery | One protected 3.7 V LiPo cell, charged to 4.2 V (4.16 to 4.24 V) by an ETA6098 |
+| Connector | `BAT`, MX1.25 with 2 pins. With the USB port at the bottom, + is left and - is right |
+| Reversed battery | V1 has no protection, V2 probably none, V2.1 has it |
+| Battery temperature | Not monitored by the charger |
+| Voltage | GPIO8 (ADC1 channel 7) through a 200K/100K divider: a third of the battery voltage |
+| Battery level | No fuel gauge. Voltage gives only a rough level, about 0.03 V accurate at best |
+| Charging, USB, battery present | Not visible to firmware. Only the `CHG` light shows charging. Without a battery the voltage probably looks like a full one |
+| USB and battery together | USB runs the board and charges the battery. After unplugging, the battery takes over only while GPIO7 is high |
+| Power button | GPIO6, low while pressed. Firmware must hold GPIO7 high to stay on after it is released; low switches off |
+| Speaker | The amplifier needs 4.5 to 5.5 V, so on battery (3.0 to 4.2 V) it is outside its specification |
+| Sleep | The amplifier cannot be switched off and uses about 9 mA, so sleeping saves little. Switch off with GPIO7 for storage |
+| Wake-up | Touch (GPIO4) and power button (GPIO6) can wake the chip; not tested |
+
+Battery wires have no standard order. Before the first connection, with USB
+unplugged, measure the plug with a multimeter: + must meet the + mark on the board.
+Charge it the first time while you watch, and stop if it gets warm.
+
+Runtime is unknown. It needs a measurement of the current at the battery connector.
+
 ## Not implemented or verified
 
-- No physical speaker, Wi-Fi, battery, charging, or power tests.
+- No physical Wi-Fi, battery, charging, or power tests.
 - No confirmed board revision or physical schematic comparison.
 - No claims about usable battery percentage or runtime.
 
@@ -118,4 +186,9 @@ References:
 - [MSM261S4030H0R datasheet](https://www.waveshare.com/w/upload/0/01/MSM261S4030H0R.pdf)
 - [ICS-43434 datasheet](https://cdn.sparkfun.com/assets/a/9/c/9/1/DS-000069-ICS-43434-v1.2.pdf)
 - [Waveshare SKU 28514 product page](https://www.waveshare.com/esp32-s3-touch-lcd-1.85.htm?sku=28514)
+- [Waveshare schematic, V1](https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.85/ESP32-S3-Touch-LCD-1.85.pdf)
+- [Waveshare schematic, V2.1](https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-1.85/ESP32-S3-Touch-LCD-1.85_V2.1.pdf)
+- [ETA6098 charger datasheet](https://files.waveshare.com/wiki/common/ETA6098.pdf)
+- [PCM5101A converter datasheet](https://www.ti.com/lit/ds/symlink/pcm5101a.pdf)
+- [APA2068 amplifier datasheet](https://files.waveshare.com/upload/3/31/APA2068KAI-TRG.pdf)
 - [Rust on ESP documentation](https://docs.espressif.com/projects/rust/)

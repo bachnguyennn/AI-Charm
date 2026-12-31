@@ -52,7 +52,9 @@ copy. Nothing is allocated per frame.
 - `qr.rs`: offline QR encoder, quiet-zone renderer, and portfolio URL setting.
 - `audio.rs`: loudness, noise floor, and voice level for the firmware; built here
   only for tests.
-- `gesture.rs`: double-tap and hold detection for the firmware; built here only for tests.
+- `voice.rs`: one recording in memory, its playback, and the mouth that follows it; for
+  the firmware, built here only for tests.
+- `gesture.rs`: tap, double-tap, and hold detection for the firmware; built here only for tests.
 - `event.rs`, `state.rs`, `display.rs`: shared event enum, state transitions,
   and terminal display path.
 - `character.rs`, `expression.rs`, `eyes.rs`, `animation.rs`, `sprite.rs`: the
@@ -65,5 +67,5 @@ copy. Nothing is allocated per frame.
 
 The simulator currently communicates state and debug information in its
 window title and face. The backend is not part of the simulator's runtime dependency.
-Hardware drivers live in `firmware/`. Networking, speaker output, and cloud
+Hardware drivers live in `firmware/`. Networking and cloud
 services must remain isolated from the desktop renderer and are not implemented.

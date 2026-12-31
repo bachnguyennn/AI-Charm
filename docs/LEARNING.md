@@ -15,6 +15,7 @@ below.
 | `src/face.rs` | An expression is a struct of numbers, so blending two structs is an animation. | Change one row of `proportions` and look at `cargo run -- --faces`. |
 | `src/motion.rs` | `Animator` takes elapsed `Duration`, so animation is non-blocking and unit tests need no sleep. | Change how often Tick blinks. |
 | `src/painter.rs` | Rectangles remember what was drawn, so only that is cleared. | Print how many pixels a frame changes. |
+| `src/voice.rs` | `Recording` borrows fixed memory and can never outgrow it. `Playback` computes every sample from its position. | Change `RELEASE_TIME` and watch the mouth close slower. |
 | `src/simulator.rs` | A flat `Vec<u32>` framebuffer is presented to `minifb`. | Change the display size and check buffer indexing. |
 | `backend/app/` | FastAPI and Pydantic provide typed mock endpoints. | Add a deterministic intent and an API test. |
 
@@ -37,8 +38,30 @@ below.
 - **Time:** `Instant` supplies monotonic elapsed time in the desktop app;
   animation tests provide known `Duration` values directly.
 
-Traits, lifetimes, generics, event queues, I2S, HTTP/HTTPS, and embedded memory
-constraints will be introduced when those features are implemented. They are
+## How Tick hears and speaks
+
+- **PCM:** sound as a row of numbers. Tick stores 16,000 per second, each a signed
+  16-bit number from -32,768 to 32,767.
+- **Memory:** 15 s x 16,000 samples x 2 bytes = 480,000 bytes. That is more than the
+  chip's internal RAM, so a recording is in the 8 MB PSRAM.
+- **I2S:** three wires. BCK ticks once per bit, LRCK says left or right, and DIN
+  carries the bits.
+- **DMA:** hardware that copies samples between memory and I2S while the program draws
+  the face. Its small buffer must never run empty: the speaker's holds 96 ms, and the
+  program refills it every 17 ms.
+- **dBFS:** loudness compared with the largest number. 0 is the limit, -20 is a tenth
+  of it, and a quiet room on this board is about -80.
+- **Clipping:** a sound that needs larger numbers than 16 bits have. The tops are cut
+  off, which crackles. Tick therefore raises a recording only until its loudest sample
+  reaches -3 dBFS.
+- **Moving the mouth:** 60 times per second, measure the loudness of the last 20 ms that
+  were heard, follow it quickly up (30 ms) and slowly down (110 ms), and open the mouth
+  that far. Deep sounds make the mouth round, bright ones wide.
+- **Saving power:** the screen's light is switched 24,000 times per second. Being on for
+  20% of the time looks darker and uses less.
+
+Traits, lifetimes, generics, event queues, and HTTP/HTTPS
+will be introduced when those features are implemented. They are
 not prerequisites to understanding the current desktop renderer.
 
 ## Test and exercise
