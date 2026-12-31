@@ -3,22 +3,24 @@
 Shows Tick's face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
 over the built-in USB serial port. Tick looks at your finger while you touch the
 screen. Holding a finger still for half a second turns on the microphone, and
-Tick moves with your voice. Letting go turns it off and makes Tick think, speak,
-and go idle, on fixed times because there is no AI or speaker output yet. After a minute without a touch
-Tick gets sleepy, then sleeps until the next touch. A double tap shows the portfolio QR code for 20 seconds. The speaker, Wi-Fi,
-and battery control are not configured.
+Tick moves with your voice. Letting go turns it off, and Tick repeats what you
+said, with its mouth following the sound. A short tap stops it. After a minute
+without a touch Tick gets sleepy, then sleeps with a darker screen until the next
+touch. A double tap shows the portfolio QR code for 20 seconds. There is no AI yet,
+and Wi-Fi and battery control are not configured.
 
 - `src/lcd.rs`: ST77916 display driver
 - `src/touch.rs`: CST816 touch driver
 - `src/mic.rs`: I2S microphone driver
+- `src/speaker.rs`: I2S speaker driver
 - `src/stack.rs`: stack use measurement
 - `src/expander.rs`: LCD and touch reset lines
 - `src/panel_init.rs`: Waveshare's register setup for this panel variant
 - `src/main.rs`: pins, startup, and frame loop
 
 The face, QR code, states, gestures, and audio measurements come from `../src/`,
-shared with the desktop simulator (`gesture.rs` and `audio.rs` are used only here,
-but tested there). Those files must stay free of
+shared with the desktop simulator (`gesture.rs`, `audio.rs`, and `voice.rs` are used
+only here, but tested there). Those files must stay free of
 `std`.
 
 This is a separate Cargo project. The desktop simulator in the repository root
@@ -43,11 +45,38 @@ whole flash.
 
 While Tick listens, the serial log shows four lines per second: RMS and peak
 (1.0 is full scale), dBFS, the noise floor, and the voice level from 0 to 1. The
-first hold after a restart starts with about 0.3 seconds of calibration. Audio
-samples are never logged, saved, or sent.
+first hold after a restart starts with about 0.3 seconds of calibration. After a
+recording come its length, loudness, and gain, and after playback the real sample
+rate. Audio samples are never logged, saved, or sent. The recording stays in PSRAM
+until Tick has said it and is then erased.
 
-To make Tick react to quieter or louder voices, change `GATE_DB` and `RANGE_DB`
-in `../src/audio.rs`.
+## Tuning the sound
+
+| To change | Edit |
+|---|---|
+| Volume | The small knob beside the USB port, first |
+| Playback loudness | `TARGET_PEAK` in `../src/voice.rs`; 1.0 is the loudest without distortion |
+| How much quiet voices are raised | `MAX_GAIN_DB` in `../src/voice.rs`; more also raises hiss |
+| What counts as silence | `VOICE_ABOVE_NOISE` in `../src/voice.rs` |
+| When the mouth opens | `MOUTH_CLOSED_DBFS` and `MOUTH_OPEN_DBFS` in `../src/voice.rs` |
+| Reaction while listening | `GATE_DB` and `RANGE_DB` in `../src/audio.rs` |
+| Screen brightness | `BRIGHTNESS` and `SLEEP_BRIGHTNESS` in `src/main.rs` |
+
+Two test versions help to find a problem. Flash the normal version again afterwards.
+
+```powershell
+cargo run --release --features speaker-test   # every tap plays a quiet 440 Hz tone, no recording
+cargo run --release --features raw-audio      # plays recordings without filter and gain
+```
+
+## Speaker problems
+
+| Problem | Check |
+|---|---|
+| No sound at all | The speaker is in the 4-pin connector marked `SPK`, not `UART` or `I2C`. Turn the knob: more than a quarter of its range is silent. Then try `speaker-test` |
+| Tone works, voice does not | The log line `Recorded`: a voice should be at least 15 dB above the noise floor |
+| Crackling | Turn the knob down. The log shows clipped samples |
+| Worried face for two seconds | The microphone or speaker failed. The log says which |
 
 ## Restore the factory firmware
 

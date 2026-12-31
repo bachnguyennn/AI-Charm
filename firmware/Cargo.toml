@@ -9,6 +9,12 @@ name = "tick-firmware"
 test = false
 bench = false
 
+[features]
+# Plays a quiet test tone at every tap. Recording is off.
+speaker-test = []
+# Plays recordings back without the filter and without making them louder.
+raw-audio = []
+
 [dependencies]
 esp-backtrace = { version = "0.21.0", features = ["esp32s3", "log-04", "panic-handler"] }
 esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32s3", "log-04"] }

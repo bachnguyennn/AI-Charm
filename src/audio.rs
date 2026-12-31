@@ -1,5 +1,4 @@
-//! Microphone measurements. The firmware feeds in the samples; nothing here
-//! keeps them.
+//! Sound measurements. The firmware feeds in the samples; nothing here keeps them.
 
 /// Amplitudes where 1.0 is digital full scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -71,6 +70,9 @@ pub struct VoiceMeter {
     blocks: u32,
     power: f32,
     floor: Option<f32>,
+    /// The lowest floor since the microphone started. The floor itself rises slowly
+    /// during long speech.
+    lowest_floor: Option<f32>,
     calibration_low: f32,
     level: f32,
 }
@@ -82,6 +84,7 @@ impl VoiceMeter {
         self.power = 0.0;
         self.level = 0.0;
         self.calibration_low = 0.0;
+        self.lowest_floor = self.floor;
     }
 
     pub fn update(&mut self, loudness: Loudness) {
@@ -99,6 +102,7 @@ impl VoiceMeter {
             self.calibration_low = self.calibration_low.min(loudness);
             if self.blocks == SETTLING_BLOCKS + CALIBRATION_BLOCKS {
                 self.floor = Some(self.calibration_low);
+                self.lowest_floor = self.floor;
             }
             return;
         };
@@ -107,14 +111,25 @@ impl VoiceMeter {
         } else {
             FLOOR_RISE_DB.min(loudness - *floor)
         };
+        self.lowest_floor = self.lowest_floor.map(|lowest| lowest.min(*floor));
         let target = ((loudness - *floor - GATE_DB) / RANGE_DB).clamp(0.0, 1.0);
         let speed = if target > self.level { ATTACK } else { RELEASE };
         self.level += (target - self.level) * speed;
     }
 
+    /// The microphone has started completely.
+    pub fn is_awake(&self) -> bool {
+        self.blocks > SETTLING_BLOCKS
+    }
+
     /// 0.0 for background noise up to 1.0 for a loud voice.
     pub fn level(&self) -> f32 {
         self.level
+    }
+
+    /// The loudness of the room without the voice, in dBFS, once calibrated.
+    pub fn room(&self) -> Option<f32> {
+        self.lowest_floor
     }
 
     /// In dBFS, once calibrated.
@@ -185,9 +200,11 @@ mod tests {
         for _ in 0..50 {
             meter.update(Loudness::default());
         }
+        assert!(!meter.is_awake());
 
         let levels = hear(&mut meter, 60, |_| -60.0);
 
+        assert!(meter.is_awake());
         assert!(levels.iter().all(|level| *level == 0.0));
     }
 
@@ -217,6 +234,20 @@ mod tests {
         let levels = hear(&mut meter, 200, speech);
 
         assert!(levels[80..].iter().any(|level| *level > 0.4));
+    }
+
+    #[test]
+    fn long_speech_does_not_count_as_a_loud_room() {
+        let mut meter = VoiceMeter::default();
+        hear(&mut meter, 60, |_| -60.0);
+        meter.restart();
+        hear(&mut meter, 900, |_| -40.0);
+
+        assert!(meter.noise_floor().unwrap() > -45.0);
+        assert!((-61.0..-59.0).contains(&meter.room().unwrap()));
+        meter.restart();
+        hear(&mut meter, 60, |_| -60.0);
+        assert!((-61.0..-59.0).contains(&meter.room().unwrap()));
     }
 
     #[test]

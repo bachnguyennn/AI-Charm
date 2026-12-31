@@ -52,6 +52,11 @@ gives every transition, so any two expressions must blend without breaking.
   one with bend is a closed or a smiling eye. A blink only changes numbers.
 - **Mouth.** A stroke bent by `smile`. `open` lowers the bottom edge and shows the
   inside and tongue.
+- **Speaking.** `motion::Input` brings the loudness (`voice`) and how dark the
+  sound is (`round`), both from 0 to 1 and already smoothed. Loudness opens the
+  mouth, and 0 closes it to a small smile. From a moderate loudness on, dark sounds
+  narrow it to an "o". Only loud speech lifts the face, by 3 px at most. Made-up
+  speech exists only in the desktop tools.
 - **Dirty areas.** Each part returns the rectangle it touched. The next frame
   clears old rectangles to the background and sends old and new areas only.
 

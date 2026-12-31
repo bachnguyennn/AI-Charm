@@ -92,16 +92,18 @@ pub fn run_preview() -> Result<(), Box<dyn std::error::Error>> {
             .get_mouse_pos(MouseMode::Clamp)
             .filter(|_| window.get_mouse_down(MouseButton::Left))
             .map(direction);
-        let voice = if look.is_some() || window.is_key_down(Key::Space) {
+        let heard = look.is_some() || window.is_key_down(Key::Space);
+        let (voice, round) = if heard || expression == Expression::Speaking {
             made_up_voice(now)
         } else {
-            0.0
+            (0.0, 0.0)
         };
         let moving = animator.update(
             now,
             expression,
             Input {
                 voice,
+                round,
                 microphone: expression == Expression::Listening,
                 look,
             },
@@ -142,8 +144,10 @@ pub fn export(folder: &Path) -> io::Result<()> {
             while count as f32 / 60.0 < end {
                 // Runs at 60 fps like the board and keeps every third frame.
                 let now = Duration::from_secs(1) * count / 60;
+                let (voice, round) = made_up_voice(now);
                 let input = Input {
-                    voice: made_up_voice(now),
+                    voice,
+                    round,
                     microphone: expression == Expression::Listening,
                     look: None,
                 };

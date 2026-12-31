@@ -23,27 +23,39 @@ mod raster;
 #[allow(dead_code)]
 #[path = "../../src/state.rs"]
 mod state;
+#[path = "../../src/voice.rs"]
+mod voice;
 
 mod expander;
 mod lcd;
 mod mic;
 mod panel_init;
+mod speaker;
 mod stack;
 mod touch;
 
 use audio::{Loudness, VoiceMeter, dbfs};
 use esp_backtrace as _;
 use esp_hal::{
+    Blocking,
     clock::CpuClock,
     delay::Delay,
-    dma_rx_stream_buffer, dma_tx_buffer,
-    gpio::{Level, Output, OutputConfig},
-    i2c::master::{Config as I2cConfig, I2c},
+    dma_rx_stream_buffer, dma_tx_buffer, dma_tx_stream_buffer,
+    gpio::DriveMode,
+    i2c::{
+        self,
+        master::{Config as I2cConfig, I2c, SoftwareTimeout},
+    },
     i2s::master::I2s,
+    ledc::{
+        LSGlobalClkSource, Ledc, LowSpeed,
+        channel::{self, ChannelIFace},
+        timer::{self, TimerIFace},
+    },
     main,
     psram::{Psram, PsramConfig, PsramMode},
     spi::master::Spi,
-    time::{Duration, Instant},
+    time::{Duration, Instant, Rate},
 };
 use event::CharmEvent;
 use face::Expression;
@@ -55,21 +67,41 @@ use motion::{Animator, Input};
 use painter::{Painter, outgoing};
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
 use raster::{Canvas, Rect};
-use state::{CharmState, expression, handle_event, simulated_event};
+use speaker::Speaker;
+use state::{CharmState, expression, handle_event};
 use touch::Touch;
+use voice::{MAX_SAMPLES, Playback, Recording, SAMPLE_RATE, test_tone};
 
 // App descriptor required by the ESP-IDF bootloader.
 esp_bootloader_esp_idf::esp_app_desc!();
 
+/// Time since the start of the animation.
+type Time = core::time::Duration;
+
 const PIXELS: usize = WIDTH * HEIGHT;
 const FRAME_TIME: Duration = Duration::from_micros(16_667); // 60 fps, like the simulator
+/// Backlight in percent, awake and asleep. A lower number uses less power.
+const BRIGHTNESS: u8 = 100;
+const SLEEP_BRIGHTNESS: u8 = 20;
 /// Longer than the simulator's 5 seconds, so there is time to scan the code.
-const QR_TIME: core::time::Duration = core::time::Duration::from_secs(20);
+const QR_TIME: Time = Time::from_secs(20);
+/// Stops listening even if the microphone sends nothing. A recording is full after 15.
+const LISTEN_TIME: Time = Time::from_secs(16);
+/// Tick thinks for at least this long before it answers.
+const THINK_TIME: Time = Time::from_millis(600);
+const ERROR_TIME: Time = Time::from_secs(2);
+/// A tap plays a tone and nothing is recorded.
+const SPEAKER_TEST: bool = cfg!(feature = "speaker-test");
+/// Recordings are played back exactly as they came in.
+const RAW: bool = cfg!(feature = "raw-audio");
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
 const AUDIO_REPORT_INTERVAL: Duration = Duration::from_millis(250);
 /// After this many failed reads in a row the finger counts as lifted, so a
 /// broken touch controller cannot keep the microphone on.
 const MAX_TOUCH_FAILURES: u32 = 3;
+/// After this many the touch controller is reset, about every 10 seconds. The
+/// picture stops for 0.13 seconds.
+const TOUCH_RESET_FAILURES: u32 = 600;
 
 fn send(lcd: &mut Lcd, frame: &[u32], areas: &[Rect]) {
     for area in outgoing(areas) {
@@ -83,6 +115,21 @@ fn send(lcd: &mut Lcd, frame: &[u32], areas: &[Rect]) {
     }
 }
 
+fn reset_touch(i2c: &mut I2c<'_, Blocking>, touch: &mut Touch) -> Result<u8, i2c::master::Error> {
+    expander::pulse_reset(i2c, expander::TOUCH_RESET)?;
+    touch.wake()
+}
+
+/// Moves to the next state, if `event` means something in this one.
+fn change(state: &mut CharmState, since: &mut Time, event: CharmEvent, now: Time) -> bool {
+    let is_changed = handle_event(state, event);
+    if is_changed {
+        info!("{event:?}: now {state:?}");
+        *since = now;
+    }
+    is_changed
+}
+
 #[main]
 fn main() -> ! {
     stack::mark();
@@ -93,7 +140,24 @@ fn main() -> ! {
     info!("Hello from Tick!");
 
     // The backlight stays off until the first picture is on the panel.
-    let mut backlight = Output::new(peripherals.GPIO5, Level::Low, OutputConfig::default());
+    let mut ledc = Ledc::new(peripherals.LEDC);
+    ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
+    let mut backlight_timer = ledc.timer::<LowSpeed>(timer::Number::Timer0);
+    backlight_timer
+        .configure(timer::config::Config {
+            duty: timer::config::Duty::Duty11Bit,
+            clock_source: timer::LSClockSource::APBClk,
+            frequency: Rate::from_khz(24), // too high to hear
+        })
+        .unwrap();
+    let mut backlight = ledc.channel(channel::Number::Channel0, peripherals.GPIO5);
+    backlight
+        .configure(channel::config::Config {
+            timer: &backlight_timer,
+            duty_pct: 0,
+            drive_mode: DriveMode::PushPull,
+        })
+        .unwrap();
 
     let psram = Psram::new(
         peripherals.PSRAM,
@@ -104,15 +168,23 @@ fn main() -> ! {
     );
     let (memory, memory_size) = psram.raw_parts();
     let frame_bytes = PIXELS * size_of::<u32>();
-    assert!(memory_size >= frame_bytes, "PSRAM is not available");
+    let voice_bytes = MAX_SAMPLES * size_of::<i16>();
+    assert!(
+        memory_size >= frame_bytes + voice_bytes,
+        "PSRAM is not available"
+    );
     // SAFETY: PSRAM is mapped, large enough, aligned, zeroed here, and used
-    // only through this slice.
-    let frame = unsafe {
-        memory.write_bytes(0, frame_bytes);
-        core::slice::from_raw_parts_mut(memory.cast::<u32>(), PIXELS)
+    // only through these two slices, which do not overlap.
+    let (frame, voice_memory) = unsafe {
+        memory.write_bytes(0, frame_bytes + voice_bytes);
+        (
+            core::slice::from_raw_parts_mut(memory.cast::<u32>(), PIXELS),
+            core::slice::from_raw_parts_mut(memory.add(frame_bytes).cast::<i16>(), MAX_SAMPLES),
+        )
     };
+    let internal_bytes = TRANSFER_BYTES + mic::BUFFER_BYTES + speaker::BUFFER_BYTES;
     info!(
-        "Memory: {frame_bytes} of {memory_size} PSRAM bytes for the frame, {TRANSFER_BYTES} internal bytes for DMA"
+        "Memory: {frame_bytes} bytes for the frame and {voice_bytes} for a recording, of {memory_size} PSRAM bytes; {internal_bytes} internal bytes for DMA"
     );
 
     let mut i2c = I2c::new(peripherals.I2C0, I2cConfig::default())
@@ -146,31 +218,28 @@ fn main() -> ! {
     .unwrap();
 
     let mut state = CharmState::Idle;
-    let start = core::time::Duration::ZERO;
+    let start = Time::ZERO;
     let mut animator = Animator::new(0x5449_434B);
     let mut painter = Painter::new(&mut Canvas::new(frame, WIDTH, HEIGHT));
     let face = animator.update(start, expression(&state, start, start), Input::default());
     painter.draw(&mut Canvas::new(frame, WIDTH, HEIGHT), &face);
     lcd.draw(frame, FULL_SCREEN).unwrap();
-    backlight.set_high();
+    let mut brightness = BRIGHTNESS;
+    backlight.set_duty(brightness).unwrap();
     info!("Tick on screen after {} ms", started.elapsed().as_millis());
 
-    let touch_i2c = I2c::new(peripherals.I2C1, I2cConfig::default())
-        .unwrap()
-        .with_sda(peripherals.GPIO1)
-        .with_scl(peripherals.GPIO3);
-    let mut touch = match expander::pulse_reset(&mut i2c, expander::TOUCH_RESET)
-        .and_then(|()| Touch::new(touch_i2c))
-    {
-        Ok((touch, id)) => {
-            info!("Touch chip ID: {id:#04x}");
-            Some(touch)
-        }
-        Err(error) => {
-            error!("Touch is off, the controller did not answer: {error:?}");
-            None
-        }
-    };
+    let touch_i2c = I2cConfig::default()
+        .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(5)));
+    let mut touch = Touch::new(
+        I2c::new(peripherals.I2C1, touch_i2c)
+            .unwrap()
+            .with_sda(peripherals.GPIO1)
+            .with_scl(peripherals.GPIO3),
+    );
+    match reset_touch(&mut i2c, &mut touch) {
+        Ok(id) => info!("Touch chip ID: {id:#04x}"),
+        Err(error) => error!("The touch controller did not answer: {error:?}"),
+    }
     let mut last_touch = None;
     let mut touch_errors = 0u32;
     let mut touch_failures = 0u32;
@@ -184,7 +253,18 @@ fn main() -> ! {
             .build(),
         dma_rx_stream_buffer!(mic::BUFFER_BYTES, mic::CHUNK_BYTES),
     );
-    let mut mic_failed = false;
+    let i2s = I2s::new(peripherals.I2S0, peripherals.DMA_CH2, speaker::config()).unwrap();
+    let mut speaker = Speaker::new(
+        i2s.i2s_tx
+            .with_bclk(peripherals.GPIO48)
+            .with_ws(peripherals.GPIO38)
+            .with_dout(peripherals.GPIO47)
+            .build(),
+        dma_tx_stream_buffer!(speaker::BUFFER_BYTES, speaker::CHUNK_BYTES),
+    );
+    let mut recording = Recording::new(voice_memory);
+    let mut playback = Playback::new(0, 1.0);
+    let mut released_at = Instant::now();
     let mut voice = VoiceMeter::default();
     let mut loudness = Loudness::default();
     let mut slowest_audio_frame = Duration::ZERO;
@@ -199,23 +279,29 @@ fn main() -> ! {
     let animation_start = Instant::now();
     let mut report_start = animation_start;
     let (mut frames, mut slowest, mut busy) = (0u32, Duration::ZERO, Duration::ZERO);
+    let mut last_frame = start;
     loop {
         let frame_start = Instant::now();
-        let now = core::time::Duration::from_micros(animation_start.elapsed().as_micros());
+        let now = Time::from_micros(animation_start.elapsed().as_micros());
+        let frame_seconds = (now - last_frame).as_secs_f32();
+        last_frame = now;
 
         let mut is_touch_certain = false;
-        let position = match touch.as_mut().map(Touch::read) {
-            Some(Ok(position)) => {
+        let position = match touch.read() {
+            Ok(position) => {
                 is_touch_certain = true;
                 touch_failures = 0;
                 position
             }
-            Some(Err(_)) => {
+            Err(_) => {
                 touch_errors += 1;
-                touch_failures += 1;
+                touch_failures = touch_failures.wrapping_add(1);
+                if touch_failures.is_multiple_of(TOUCH_RESET_FAILURES) && !speaker.is_running() {
+                    let result = reset_touch(&mut i2c, &mut touch);
+                    warn!("Touch controller reset: {result:?}");
+                }
                 last_touch.filter(|_| touch_failures < MAX_TOUCH_FAILURES)
             }
-            None => None,
         };
         match (last_touch, position) {
             (None, Some((x, y))) => info!("Touch down at x={x} y={y}"),
@@ -230,38 +316,72 @@ fn main() -> ! {
         let elapsed = now.saturating_sub(state_started_at);
         let event = gesture.update(now, position).or_else(|| match &state {
             CharmState::ShowingQR if elapsed >= QR_TIME => Some(CharmEvent::Timeout),
-            state => simulated_event(state, elapsed),
+            CharmState::Error if elapsed >= ERROR_TIME => Some(CharmEvent::Timeout),
+            CharmState::Listening if recording.is_full() || elapsed >= LISTEN_TIME => {
+                Some(CharmEvent::Timeout)
+            }
+            _ => None,
         });
         let was_showing_qr = state == CharmState::ShowingQR;
-        if let Some(event) = event
-            && handle_event(&mut state, event)
+        if SPEAKER_TEST && event == Some(CharmEvent::Tap) && !speaker.is_running() {
+            recording.clear();
+            for sample in test_tone() {
+                recording.push(&[sample]);
+            }
+            playback = Playback::new(recording.samples().len(), 1.0);
+            released_at = Instant::now();
+            if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                state = CharmState::Speaking;
+                state_started_at = now;
+            }
+        } else if let Some(event) = event
+            && !(SPEAKER_TEST && event == CharmEvent::ButtonPressed)
+            && change(&mut state, &mut state_started_at, event, now)
+            && event == CharmEvent::Tap
         {
-            info!("{event:?}: now {state:?}");
-            state_started_at = now;
+            // A second quick tap must not open the QR code.
+            gesture = GestureDetector::default();
+        }
+
+        // First take what the microphone heard while it was held.
+        let was_listening = mic.is_running();
+        mic.poll(|samples, block| {
+            if block.rms > loudness.rms {
+                loudness = block;
+            }
+            voice.update(block);
+            if voice.is_awake() {
+                recording.push(samples);
+            }
+        });
+
+        if was_listening && !mic.is_running() {
+            let event = CharmEvent::AudioFailed;
+            change(&mut state, &mut state_started_at, event, now);
         }
 
         // The microphone runs only while a finger holds Tick. A failed touch read
         // can never start it, and stops it after `MAX_TOUCH_FAILURES`.
         let should_listen = state == CharmState::Listening
             && position.is_some()
-            && (is_touch_certain || mic.is_running());
-        if state != CharmState::Listening {
-            mic_failed = false;
-        }
-        if should_listen && !mic.is_running() && !mic_failed {
+            && (is_touch_certain || mic.is_running())
+            && !speaker.is_running();
+        if should_listen && !mic.is_running() {
+            recording.clear();
             mic.start();
-            mic_failed = !mic.is_running();
             voice.restart();
             loudness = Loudness::default();
             slowest_audio_frame = Duration::ZERO;
             audio_report_start = Instant::now();
-            if mic_failed {
-                error!("The microphone did not start");
-            } else {
+            if mic.is_running() {
                 info!("Microphone on");
+            } else {
+                let event = CharmEvent::AudioFailed;
+                change(&mut state, &mut state_started_at, event, now);
             }
         } else if !should_listen && mic.is_running() {
             let stats = mic.stop();
+            released_at = Instant::now();
             let elapsed = stats.elapsed().as_micros();
             info!(
                 "Microphone off after {} ms, {} us into the frame: {} samples, {} Hz, {} dropped buffers, {} slot",
@@ -276,16 +396,10 @@ fn main() -> ! {
                 "Audio work avg {} us, max {} us per frame; oldest sound shown after {} ms",
                 stats.busy.as_micros() / u64::from(stats.polls.max(1)),
                 stats.slowest.as_micros(),
-                stats.largest_backlog as u64 * 1000 / u64::from(mic::SAMPLE_RATE)
+                stats.largest_backlog as u64 * 1000 / u64::from(SAMPLE_RATE)
                     + slowest_audio_frame.as_millis()
             );
         }
-        mic.poll(|block| {
-            if block.rms > loudness.rms {
-                loudness = block;
-            }
-            voice.update(block);
-        });
         if mic.is_running() && audio_report_start.elapsed() >= AUDIO_REPORT_INTERVAL {
             audio_report_start = Instant::now();
             info!(
@@ -299,9 +413,71 @@ fn main() -> ! {
             loudness = Loudness::default();
         }
 
+        if state == CharmState::Thinking && now.saturating_sub(state_started_at) >= THINK_TIME {
+            let loudest = recording.loudest();
+            let noise = voice.room();
+            let gain = if RAW { 1.0 } else { recording.gain(noise) };
+            info!(
+                "Recorded {} ms: loudest rms {:.1} dBFS, peak {:.1} dBFS, {} clipped samples, gain {:.1} dB",
+                recording.samples().len() * 1000 / SAMPLE_RATE as usize,
+                dbfs(loudest.rms),
+                dbfs(loudest.peak),
+                recording.clipped(),
+                dbfs(gain)
+            );
+            playback = Playback::new(recording.samples().len(), gain);
+            let event = if recording.is_silent(noise) {
+                CharmEvent::AudioFinished
+            } else if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                CharmEvent::ResponseReceived
+            } else {
+                CharmEvent::AudioFailed
+            };
+            change(&mut state, &mut state_started_at, event, now);
+        }
+        let (mut spoken, mut round) = (0.0, 0.0);
+        if speaker.is_running() {
+            if !matches!(state, CharmState::Thinking | CharmState::Speaking) {
+                playback.cancel();
+            }
+            let stats = speaker.poll(|block| playback.fill(recording.samples(), block));
+            (spoken, round) = playback.mouth(recording.samples(), stats.played, frame_seconds);
+            let expected = playback.total() as u64 * 1000 / u64::from(SAMPLE_RATE);
+            let is_done = stats.played >= playback.total();
+            let has_failed =
+                !is_done && (stats.failed || stats.elapsed().as_millis() > expected + 1000);
+            if is_done || has_failed {
+                speaker.stop();
+                let time = stats.elapsed().as_micros();
+                info!(
+                    "Played {} samples in {} ms, {} Hz; speaker work avg {} us, max {} us per frame; speaker on {} ms after the finger",
+                    stats.played,
+                    time / 1000,
+                    stats.played as u64 * 1_000_000 / time.max(1),
+                    stats.busy.as_micros() / u64::from(stats.polls.max(1)),
+                    stats.slowest.as_micros(),
+                    (released_at.elapsed().as_micros().saturating_sub(time)) / 1000
+                );
+                let event = if has_failed {
+                    error!("The sound had a gap or took too long");
+                    CharmEvent::AudioFailed
+                } else {
+                    CharmEvent::AudioFinished
+                };
+                change(&mut state, &mut state_started_at, event, now);
+            }
+        }
+        // Nothing is kept once it is not needed any more.
+        if !speaker.is_running() && !matches!(state, CharmState::Listening | CharmState::Thinking) {
+            recording.clear();
+        }
+        recording.wipe();
+
         let is_showing_qr = state == CharmState::ShowingQR;
         if is_showing_qr {
             if !was_showing_qr {
+                brightness = BRIGHTNESS;
+                backlight.set_duty(brightness).unwrap();
                 let areas = painter.erase(&mut Canvas::new(frame, WIDTH, HEIGHT));
                 let code = draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
                 painter.covered(code);
@@ -311,16 +487,26 @@ fn main() -> ! {
             }
         } else {
             let input = Input {
-                voice: voice.level(),
+                voice: if state == CharmState::Speaking {
+                    spoken
+                } else {
+                    voice.level()
+                },
+                round,
                 microphone: mic.is_running(),
                 look: position.map(|(x, y)| (x as f32 / 180.0 - 1.0, y as f32 / 180.0 - 1.0)),
             };
             let elapsed = now.saturating_sub(state_started_at);
-            let expression = if mic_failed {
-                Expression::Error
+            let expression = expression(&state, elapsed, now.saturating_sub(touched_at));
+            let next = if expression == Expression::Sleeping {
+                (brightness - 1).max(SLEEP_BRIGHTNESS)
             } else {
-                expression(&state, elapsed, now.saturating_sub(touched_at))
+                (brightness + 8).min(BRIGHTNESS)
             };
+            if next != brightness {
+                brightness = next;
+                backlight.set_duty(brightness).unwrap();
+            }
             let face = animator.update(now, expression, input);
             let areas = painter.draw(&mut Canvas::new(frame, WIDTH, HEIGHT), &face);
             send(&mut lcd, frame, &areas);
@@ -334,7 +520,8 @@ fn main() -> ! {
             slowest_audio_frame = slowest_audio_frame.max(work);
         }
         let window = report_start.elapsed();
-        if window >= REPORT_INTERVAL {
+        // A log line can wait for the computer, which could make a gap in the sound.
+        if window >= REPORT_INTERVAL && !speaker.is_running() {
             info!(
                 "{} frames in {} ms; frame work avg {} us, max {} us",
                 frames,
@@ -351,6 +538,9 @@ fn main() -> ! {
             report_start = Instant::now();
             (frames, slowest, busy) = (0, Duration::ZERO, Duration::ZERO);
         }
-        while frame_start.elapsed() < FRAME_TIME {}
+        // Breathing in the dark needs only half the pictures.
+        let is_asleep = brightness == SLEEP_BRIGHTNESS;
+        let frame_time = FRAME_TIME * if is_asleep { 2 } else { 1 };
+        while frame_start.elapsed() < frame_time {}
     }
 }

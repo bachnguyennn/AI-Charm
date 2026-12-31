@@ -2,10 +2,11 @@
 //!
 //! The pins match Waveshare's schematic and examples. Older boards have an
 //! MSM261S4030H0R, newer ones an ICS-43434; both datasheets allow this format
-//! and clock. The schematic of the newer boards is not published, so both slots
-//! are read and the one with a signal is used.
+//! and clock. Waveshare's schematics of V1 and V2.1 use the right slot. V2 is not
+//! published, so both slots are read and the one with a signal is used.
 
 use crate::audio::{HighPass, Loudness, measure};
+use crate::voice::SAMPLE_RATE;
 use esp_hal::{
     Blocking,
     dma::DmaRxStreamBuf,
@@ -14,7 +15,6 @@ use esp_hal::{
 };
 use log::error;
 
-pub const SAMPLE_RATE: u32 = 16_000;
 const BLOCK_SAMPLES: usize = 256; // 16 ms
 const FULL_SCALE: f32 = 8_388_608.0; // 24 bits
 const BYTES_PER_SAMPLE: usize = 8; // one left and one right slot
@@ -23,12 +23,16 @@ const BLOCK_BYTES: usize = BLOCK_SAMPLES * BYTES_PER_SAMPLE;
 pub const BUFFER_BYTES: usize = 8 * BLOCK_BYTES;
 /// Small, so that samples arrive every 4 ms.
 pub const CHUNK_BYTES: usize = 512;
+/// For checking the sound without any processing: the 200 Hz filter is left out.
+const RAW: bool = cfg!(feature = "raw-audio");
 const STALL_TIME: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 pub struct Stats {
     started: Instant,
     last_data: Instant,
+    /// Bytes that were waiting after the last poll.
+    unread: usize,
     pub samples: u64,
     /// Times the buffer filled up or stopped, so that audio was lost.
     pub dropped: u32,
@@ -46,6 +50,7 @@ impl Stats {
         Self {
             started: now,
             last_data: now,
+            unread: 0,
             samples: 0,
             dropped: 0,
             polls: 0,
@@ -107,14 +112,15 @@ impl Mic {
         self.stats
     }
 
-    /// Measures the audio that has arrived, without waiting for more.
-    pub fn poll(&mut self, mut on_block: impl FnMut(Loudness)) {
+    /// Hands over the audio that has arrived, without waiting for more. The microphone
+    /// is not running afterwards if it stopped and could not start again.
+    pub fn poll(&mut self, mut on_block: impl FnMut(&[f32], Loudness)) {
         let Some(transfer) = &mut self.running else {
             return;
         };
         let poll_start = Instant::now();
         let mut available = transfer.available_bytes();
-        if available > 0 {
+        if available > self.stats.unread {
             self.stats.last_data = poll_start;
         }
         let backlog = available / BYTES_PER_SAMPLE;
@@ -128,19 +134,26 @@ impl Mic {
             available -= BLOCK_BYTES;
             self.stats.samples += BLOCK_SAMPLES as u64;
             let [left, right] = [0, 1].map(|slot| {
-                let filter = &mut self.filters[slot];
-                measure(block.chunks_exact(BYTES_PER_SAMPLE).map(|sample| {
-                    let bytes = sample[4 * slot..4 * slot + 4].try_into().unwrap();
-                    filter.apply((i32::from_le_bytes(bytes) >> 8) as f32 / FULL_SCALE)
-                }))
+                let samples: [f32; BLOCK_SAMPLES] = core::array::from_fn(|at| {
+                    let start = at * BYTES_PER_SAMPLE + 4 * slot;
+                    let bytes = block[start..start + 4].try_into().unwrap();
+                    (i32::from_le_bytes(bytes) >> 8) as f32 / FULL_SCALE
+                });
+                let filtered = samples.map(|sample| self.filters[slot].apply(sample));
+                let loudness = measure(filtered.iter().copied());
+                (if RAW { samples } else { filtered }, loudness)
             });
-            self.stats.right_slot = right.rms > left.rms;
-            on_block(if self.stats.right_slot { right } else { left });
+            self.stats.right_slot = right.1.rms > left.1.rms;
+            let (samples, loudness) = if self.stats.right_slot { right } else { left };
+            on_block(&samples, loudness);
         }
+        self.stats.unread = available;
         if lost {
+            self.stats.unread = 0;
             self.stats.dropped += 1;
             self.stats.last_data = Instant::now();
             self.stop_transfer();
+            self.filters = Default::default();
             self.start_transfer();
         }
 
@@ -164,7 +177,12 @@ impl Mic {
 
     fn stop_transfer(&mut self) {
         if let Some(transfer) = self.running.take() {
-            self.stopped = Some(transfer.stop());
+            let (i2s, buffer) = transfer.stop();
+            // The voice must not stay in memory.
+            let (descriptors, mut memory) = buffer.split();
+            memory.fill(0);
+            let buffer = DmaRxStreamBuf::new(descriptors, memory).unwrap(); // it was valid before
+            self.stopped = Some((i2s, buffer));
         }
     }
 }

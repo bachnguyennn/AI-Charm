@@ -6,6 +6,7 @@ use crate::qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
 use crate::raster::Canvas;
 use crate::state::{CharmState, expression, handle_event, simulated_event};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use std::f32::consts::TAU;
 use std::mem::discriminant;
 use std::time::{Duration, Instant};
 
@@ -146,9 +147,10 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
                 painter.covered(draw_qr_code(&mut frame, WIDTH, HEIGHT, &qr_code)?);
             }
         } else {
+            let (voice, round) = made_up_voice(now);
             let input = Input {
-                // There is no microphone here, so Tick hears a made-up voice.
-                voice: made_up_voice(now),
+                voice,
+                round,
                 microphone: state == CharmState::Listening,
                 look: gaze,
             };
@@ -179,12 +181,13 @@ pub fn direction((x, y): (f32, f32)) -> (f32, f32) {
     (x / 180.0 - 1.0, y / 180.0 - 1.0)
 }
 
-/// Words with pauses.
-pub fn made_up_voice(now: Duration) -> f32 {
-    let time = now.as_secs_f32();
-    let words = (time * 9.0).sin() * 0.3 + 0.6;
-    let pause = ((time * 1.9).sin() * 4.0 + 2.0).clamp(0.0, 1.0);
-    words * pause
+/// Loudness and roundness of words with pauses. Only for the desktop, which has no
+/// microphone and no speaker: the board uses real sound.
+pub fn made_up_voice(now: Duration) -> (f32, f32) {
+    let wave = |period: f32| (now.as_secs_f32() * TAU / period).sin();
+    let syllables = 0.5 + 0.3 * wave(0.36) + 0.2 * wave(0.55);
+    let phrase = (1.4 + 2.0 * wave(2.3)).clamp(0.0, 1.0);
+    (syllables * phrase, 0.5 + 0.5 * wave(1.3))
 }
 
 fn transition(window: &mut Window, state: &mut CharmState, event: CharmEvent, debug_enabled: bool) {

@@ -9,8 +9,8 @@ const MAX_HOLD_DISTANCE: i32 = 30;
 
 type Position = (i32, i32);
 
-/// Turns touches into events: two quick taps are a double tap, and holding
-/// still is the talk button. Call `update` once per frame.
+/// Turns touches into events: a short touch is a tap, two quick taps are also a
+/// double tap, and holding still is the talk button. Call `update` once per frame.
 #[derive(Default)]
 pub struct GestureDetector {
     pressed: Option<(Duration, Position)>,
@@ -43,9 +43,13 @@ impl GestureDetector {
             }
             (Some((started_at, start)), None) => {
                 self.pressed = None;
-                self.last_tap =
-                    (now.saturating_sub(started_at) <= MAX_TAP_TIME).then_some((now, start));
-                core::mem::take(&mut self.holding).then_some(CharmEvent::ButtonReleased)
+                let is_short = now.saturating_sub(started_at) <= MAX_TAP_TIME;
+                self.last_tap = is_short.then_some((now, start));
+                if core::mem::take(&mut self.holding) {
+                    Some(CharmEvent::ButtonReleased)
+                } else {
+                    (is_short && !self.moved).then_some(CharmEvent::Tap)
+                }
             }
             (None, None) => None,
         }
@@ -59,7 +63,7 @@ fn is_near(a: Position, b: Position, distance: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::GestureDetector;
-    use crate::event::CharmEvent::{self, ButtonPressed, ButtonReleased, DoubleTap};
+    use crate::event::CharmEvent::{self, ButtonPressed, ButtonReleased, DoubleTap, Tap};
     use std::time::Duration;
 
     /// Each step is a time in ms and the touched position, if any.
@@ -81,14 +85,14 @@ mod tests {
     #[test]
     fn two_quick_taps_are_detected_once_on_the_second_press() {
         let steps = [(0, A), (50, A), (100, None), (250, NEAR_A), (270, NEAR_A)];
-        assert_eq!(events(&steps), [(250, DoubleTap)]);
+        assert_eq!(events(&steps), [(100, Tap), (250, DoubleTap)]);
     }
 
     #[test]
-    fn single_slow_and_distant_taps_are_ignored() {
-        assert!(events(&[(0, A), (100, None), (2000, None)]).is_empty());
-        assert!(events(&[(0, A), (100, None), (501, A)]).is_empty());
-        assert!(events(&[(0, A), (100, None), (250, FAR)]).is_empty());
+    fn single_slow_and_distant_taps_are_not_a_double_tap() {
+        for last in [(2000, None), (501, A), (250, FAR)] {
+            assert_eq!(events(&[(0, A), (100, None), last]), [(100, Tap)]);
+        }
     }
 
     #[test]
@@ -106,7 +110,8 @@ mod tests {
     }
 
     #[test]
-    fn dragging_is_not_a_hold() {
+    fn dragging_is_not_a_hold_or_a_tap() {
+        assert!(events(&[(0, A), (100, FAR), (200, None)]).is_empty());
         assert!(events(&[(0, A), (200, FAR), (400, A), (900, A), (950, None)]).is_empty());
     }
 }

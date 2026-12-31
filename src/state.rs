@@ -20,11 +20,22 @@ pub enum CharmState {
 pub fn handle_event(state: &mut CharmState, event: CharmEvent) -> bool {
     let next_state = match (&*state, &event) {
         (CharmState::Idle, CharmEvent::ButtonPressed) => Some(CharmState::Listening),
-        (CharmState::Listening, CharmEvent::ButtonReleased) => Some(CharmState::Thinking),
+        // The timeout comes when the memory for the recording is full.
+        (CharmState::Listening, CharmEvent::ButtonReleased | CharmEvent::Timeout) => {
+            Some(CharmState::Thinking)
+        }
         (CharmState::Thinking, CharmEvent::ResponseReceived) => Some(CharmState::Speaking),
-        (CharmState::Speaking, CharmEvent::AudioFinished) => Some(CharmState::Idle),
+        // There can be nothing to say, and a tap stops Tick.
+        (CharmState::Thinking, CharmEvent::AudioFinished)
+        | (CharmState::Speaking, CharmEvent::AudioFinished | CharmEvent::Tap) => {
+            Some(CharmState::Idle)
+        }
+        (
+            CharmState::Listening | CharmState::Thinking | CharmState::Speaking,
+            CharmEvent::AudioFailed,
+        ) => Some(CharmState::Error),
         (CharmState::Idle, CharmEvent::DoubleTap) => Some(CharmState::ShowingQR),
-        (CharmState::ShowingQR, CharmEvent::Timeout) => Some(CharmState::Idle),
+        (CharmState::ShowingQR | CharmState::Error, CharmEvent::Timeout) => Some(CharmState::Idle),
         _ => None,
     };
 
@@ -137,6 +148,57 @@ mod tests {
         assert!(handle_event(&mut state, CharmEvent::AudioFinished));
 
         assert_eq!(state, CharmState::Idle);
+    }
+
+    #[test]
+    fn a_full_recording_is_answered_and_the_late_release_is_ignored() {
+        let mut state = CharmState::Listening;
+        assert!(handle_event(&mut state, CharmEvent::Timeout));
+        assert_eq!(state, CharmState::Thinking);
+        assert!(!handle_event(&mut state, CharmEvent::ButtonReleased));
+        assert!(handle_event(&mut state, CharmEvent::ResponseReceived));
+        assert!(!handle_event(&mut state, CharmEvent::ButtonReleased));
+    }
+
+    #[test]
+    fn a_silent_recording_goes_back_to_idle() {
+        let mut state = CharmState::Thinking;
+        assert!(handle_event(&mut state, CharmEvent::AudioFinished));
+        assert_eq!(state, CharmState::Idle);
+    }
+
+    #[test]
+    fn a_tap_only_stops_speech() {
+        for (mut state, expected) in [
+            (CharmState::Speaking, Some(CharmState::Idle)),
+            (CharmState::Idle, None),
+            (CharmState::Listening, None),
+            (CharmState::Thinking, None),
+            (CharmState::ShowingQR, None),
+        ] {
+            assert_eq!(
+                handle_event(&mut state, CharmEvent::Tap).then_some(state),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn broken_audio_shows_an_error_for_a_while() {
+        for mut state in [
+            CharmState::Listening,
+            CharmState::Thinking,
+            CharmState::Speaking,
+        ] {
+            assert!(handle_event(&mut state, CharmEvent::AudioFailed));
+            assert_eq!(state, CharmState::Error);
+            assert!(handle_event(&mut state, CharmEvent::Timeout));
+            assert_eq!(state, CharmState::Idle);
+        }
+        assert!(!handle_event(
+            &mut CharmState::Idle,
+            CharmEvent::AudioFailed
+        ));
     }
 
     #[test]

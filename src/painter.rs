@@ -142,6 +142,7 @@ mod tests {
                         let turn = (now as f32 / 300.0).sin();
                         let input = Input {
                             voice: turn.abs(),
+                            round: 0.5 + turn / 2.0,
                             microphone: expression == Expression::Listening,
                             look: (index % 3 == 0).then_some((turn, -turn)),
                         };

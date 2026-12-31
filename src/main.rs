@@ -13,6 +13,8 @@ mod raster;
 mod simulator;
 mod state;
 mod studio;
+#[cfg(test)] // used by the firmware, tested here
+mod voice;
 
 // The old clock theme. Nothing uses it, but its tests still run.
 #[cfg(test)]
@@ -59,6 +61,8 @@ fn run_terminal() {
             "release" => Some(CharmEvent::ButtonReleased),
             "response" => Some(CharmEvent::ResponseReceived),
             "finish" => Some(CharmEvent::AudioFinished),
+            "tap" => Some(CharmEvent::Tap),
+            "fail" => Some(CharmEvent::AudioFailed),
             "qr" => Some(CharmEvent::DoubleTap),
             "timeout" => Some(CharmEvent::Timeout),
             "exit" => {

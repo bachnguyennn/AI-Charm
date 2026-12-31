@@ -1,4 +1,4 @@
-//! CST816 touch controller. Reset it through the expander before `Touch::new`.
+//! CST816 touch controller. Reset it through the expander before `Touch::wake`.
 
 use crate::lcd::{HEIGHT, WIDTH};
 use esp_hal::{
@@ -16,13 +16,17 @@ pub struct Touch {
 }
 
 impl Touch {
-    /// Returns the driver and the chip ID. Auto-sleep is turned off because a
-    /// sleeping controller does not answer when it is polled.
-    pub fn new(mut i2c: I2c<'static, Blocking>) -> Result<(Self, u8), Error> {
+    pub fn new(i2c: I2c<'static, Blocking>) -> Self {
+        Self { i2c }
+    }
+
+    /// Returns the chip ID. Call after every reset. Auto-sleep is turned off because
+    /// a sleeping controller does not answer when it is polled.
+    pub fn wake(&mut self) -> Result<u8, Error> {
         let mut id = [0];
-        i2c.write_read(ADDRESS, &[CHIP_ID_REGISTER], &mut id)?;
-        i2c.write(ADDRESS, &[DISABLE_SLEEP_REGISTER, 1])?;
-        Ok((Self { i2c }, id[0]))
+        self.i2c.write_read(ADDRESS, &[CHIP_ID_REGISTER], &mut id)?;
+        self.i2c.write(ADDRESS, &[DISABLE_SLEEP_REGISTER, 1])?;
+        Ok(id[0])
     }
 
     /// Returns the touched screen position, or `None` when nothing touches it.

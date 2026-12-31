@@ -61,9 +61,14 @@ const VOICE_GROWTH: f32 = 0.2;
 const VOICE_LIFT: f32 = 3.0;
 const VOICE_SPARK: f32 = 0.4;
 
-/// While speaking the mouth opens up to the resting face and narrows by up to this
-/// many pixels.
-const TALK_NARROW: f32 = 6.0;
+/// The width and smile of a completely round mouth while speaking, and how much
+/// taller it is, so that it is an "o" and not a flat oval.
+const ROUND_MOUTH: (f32, f32) = (34.0, -8.0);
+const ROUND_OPEN: f32 = 6.0;
+/// From the first to the second loudness the mouth becomes round and the face
+/// lifts. A quieter mouth keeps its smile, because a thin round one looks sad.
+const ROUND_VOICE: (f32, f32) = (0.1, 0.5);
+const LIFT_VOICE: (f32, f32) = (0.5, 1.0);
 
 /// A happy laugh becomes a smile with a slightly open mouth, at this time and size.
 const LAUGH_TIME: f32 = 1.0;
@@ -84,8 +89,12 @@ const LATE: Duration = Duration::from_millis(500);
 /// What the outside world tells the face this frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
-    /// Loudness from 0.0 to 1.0, already smoothed.
+    /// Loudness from 0.0 to 1.0, already smoothed. The microphone while listening,
+    /// the speaker while speaking.
     pub voice: f32,
+    /// How round the mouth is while speaking, from 0.0 (bright sounds such as "ee"
+    /// and "s") to 1.0 (dark sounds such as "oo").
+    pub round: f32,
     /// The microphone is on. The second light in the eyes follows this at once,
     /// without the easing of an expression change.
     pub microphone: bool,
@@ -169,9 +178,12 @@ impl Animator {
                 lift = VOICE_LIFT * voice;
             }
             Expression::Speaking => {
-                let talk = talk(now);
-                face.mouth.open *= talk;
-                face.mouth.width -= TALK_NARROW * talk;
+                let voice = limit(input.voice, 0.0);
+                let round = limit(input.round, 0.0) * rise(ROUND_VOICE, voice);
+                face.mouth.open = face.mouth.open * voice + ROUND_OPEN * round;
+                face.mouth.width = mix(face.mouth.width, ROUND_MOUTH.0, round);
+                face.mouth.smile = mix(face.mouth.smile, ROUND_MOUTH.1, round);
+                lift = VOICE_LIFT * rise(LIFT_VOICE, voice);
             }
             Expression::Happy => {
                 let calm = smooth((since(self.began, now) - LAUGH_TIME) * 2.0);
@@ -425,14 +437,6 @@ fn close(eye: &mut Eye, open: f32) {
     eye.tilt *= open;
 }
 
-/// How far the mouth opens while speaking, from 0.0 to 1.0.
-// shortcut: made-up speech from three waves, use the loudness once speaker audio exists
-fn talk(now: Duration) -> f32 {
-    let syllables = 0.5 + 0.3 * wave(now, 0.36) + 0.2 * wave(now, 0.55);
-    let phrase = smooth(0.9 + 0.6 * wave(now, 2.3));
-    syllables * phrase
-}
-
 /// From 0.0 to 1.0, a little past it, and back.
 fn bounce(amount: f32) -> f32 {
     let left = amount - 1.0;
@@ -476,6 +480,11 @@ fn mix(from: f32, to: f32, amount: f32) -> f32 {
 fn smooth(progress: f32) -> f32 {
     let progress = progress.clamp(0.0, 1.0);
     progress * progress * (3.0 - 2.0 * progress)
+}
+
+/// From 0.0 at `low` to 1.0 at `high`, with a soft start and end.
+fn rise((low, high): (f32, f32), value: f32) -> f32 {
+    smooth((value - low) / (high - low))
 }
 
 /// Close to a sine from -1.0 to 1.0, without the `f64` work of `libm::sinf`.
@@ -526,6 +535,25 @@ mod tests {
             ..Input::default()
         };
         animator.update(now, expression, input)
+    }
+
+    /// The first face of a new animator, so nothing but the input moves it.
+    fn speak(voice: f32, round: f32) -> Face {
+        let input = Input {
+            voice,
+            round,
+            ..Input::default()
+        };
+        Animator::new(8).update(ms(0), Expression::Speaking, input)
+    }
+
+    /// Words with pauses, loud and quiet, dark and bright.
+    fn speech(now: Duration) -> Input {
+        Input {
+            voice: (wave(now, 0.36) + wave(now, 2.3)).clamp(0.0, 1.0),
+            round: 0.5 + 0.5 * wave(now, 1.3),
+            ..Input::default()
+        }
     }
 
     fn numbers(face: &Face) -> Vec<f32> {
@@ -642,8 +670,7 @@ mod tests {
             let mut target = rest(expression);
             target.night = face.night;
             if expression == Expression::Speaking {
-                target.mouth.open *= talk(ms(301));
-                target.mouth.width -= TALK_NARROW * talk(ms(301));
+                target.mouth.open = 0.0; // silent
             }
             let hop = if expression == Expression::Excited {
                 HOP
@@ -716,9 +743,8 @@ mod tests {
         for now in (0..2000).step_by(16) {
             let side = if now < 1000 { -1.0 } else { 1.0 };
             let input = Input {
-                voice: 0.0,
-                microphone: false,
                 look: Some((side, 0.0)),
+                ..Input::default()
             };
             let x = animator.update(ms(now), Expression::Idle, input).eyes[0].x;
             assert!((x - before).abs() < 10.0);
@@ -767,6 +793,7 @@ mod tests {
         ];
         let broken = Input {
             voice: f32::NAN,
+            round: f32::NAN,
             microphone: true,
             look: Some((f32::INFINITY, f32::NAN)),
         };
@@ -797,8 +824,8 @@ mod tests {
         for now in (1..180_000).step_by(16) {
             let input = Input {
                 voice: 1.0,
-                microphone: false,
                 look: Some((1.0, 1.0)),
+                ..Input::default()
             };
             let mut face = animator.update(ms(now), Expression::Sleeping, input);
             if now > 801 {
@@ -826,7 +853,7 @@ mod tests {
             let input = Input {
                 voice: 5.0, // more than allowed
                 microphone: true,
-                look: None,
+                ..Input::default()
             };
             let heard = loud.update(ms(now), Expression::Listening, input);
             let growth = heard.eyes[0].width / silent.eyes[0].width;
@@ -846,8 +873,8 @@ mod tests {
             for now in (0..240_000).step_by(16) {
                 let input = Input {
                     voice: 1.0,
-                    microphone: false,
                     look: (now > 200_000).then_some((9.0, -9.0)),
+                    ..Input::default()
                 };
                 let face = animator.update(ms(now), expression, input);
                 let (eye, home) = (face.eyes[0], target.eyes[0]);
@@ -869,22 +896,87 @@ mod tests {
     }
 
     #[test]
-    fn speaking_moves_the_mouth_smoothly_and_idle_smiles_rarely() {
-        let mut animator = Animator::new(8);
-        let resting = rest(Expression::Speaking).mouth.open;
-        let mut before = 0.0;
-        let mut widest: f32 = 0.0;
-        for now in (0..20_000).step_by(16) {
-            let open = step(&mut animator, ms(now), Expression::Speaking)
-                .mouth
-                .open;
-            assert!((0.0..=resting).contains(&open));
-            assert!(now == 0 || (open - before).abs() < 4.0);
-            widest = widest.max(open);
-            before = open;
+    fn the_mouth_opens_with_the_loudness_and_rounds_with_dark_sounds() {
+        let resting = rest(Expression::Speaking).mouth;
+        assert_eq!(speak(0.0, 0.0).mouth.open, 0.0);
+        assert_eq!(speak(0.0, 1.0), speak(0.0, 0.0));
+        for round in [0.0, 0.5, 1.0] {
+            let mut before = speak(0.0, round);
+            for step in 1..=100 {
+                let face = speak(step as f32 / 100.0, round);
+                assert!(face.mouth.open > before.mouth.open);
+                assert!(difference(&before, &face) < 1.0); // no pop
+                before = face;
+            }
+            assert_eq!(before.mouth.open, resting.open + ROUND_OPEN * round);
         }
-        assert!(widest > resting * 0.8);
 
+        let (wide, dark) = (speak(0.5, 0.0).mouth, speak(0.5, 1.0).mouth);
+        assert_eq!((wide.width, wide.smile), (resting.width, resting.smile));
+        assert_eq!((dark.width, dark.smile), ROUND_MOUTH);
+
+        // Only loud speech lifts the face.
+        assert_eq!(speak(0.5, 0.0).eyes, speak(0.0, 0.0).eyes);
+        let lift = speak(0.0, 0.0).eyes[0].y - speak(1.0, 0.0).eyes[0].y;
+        assert!((lift - VOICE_LIFT).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_pause_closes_the_mouth_while_blinking_goes_on() {
+        let run = |every: usize| -> Vec<Face> {
+            let mut animator = Animator::new(8);
+            let frames = (0..3_600_u64).step_by(every);
+            frames
+                .map(|frame| {
+                    let now = Duration::from_micros(frame * 16_667);
+                    animator.update(now, Expression::Speaking, speech(now))
+                })
+                .collect()
+        };
+        let (fast, slow) = (run(1), run(2));
+        let mut blinks = 0;
+        for (frame, face) in fast.iter().enumerate() {
+            let input = speech(Duration::from_micros(frame as u64 * 16_667));
+            assert_eq!(face.mouth.open == 0.0, input.voice == 0.0);
+            blinks += usize::from(face.eyes[0].height < 12.0);
+            if frame % 2 == 0 {
+                assert!(difference(face, &slow[frame / 2]) < 0.01, "{frame}");
+            }
+        }
+        assert!(blinks >= 8, "{blinks}");
+    }
+
+    #[test]
+    fn an_open_mouth_becomes_the_happy_smile_without_a_jump() {
+        for round in [0.0, 1.0] {
+            let mut animator = Animator::new(8);
+            let input = Input {
+                voice: 1.0,
+                round,
+                ..Input::default()
+            };
+            let mut before = animator.update(ms(0), Expression::Speaking, input);
+            for now in 1..=300 {
+                let face = step(&mut animator, ms(now), Expression::Happy);
+                assert!(difference(&before, &face) < 1.0, "{now}");
+                before = face;
+            }
+            assert!(difference(&before, &rest(Expression::Happy)) <= BREATH);
+        }
+    }
+
+    #[test]
+    fn broken_loudness_and_roundness_are_safe() {
+        let quiet = speak(0.0, 0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
+            assert_eq!(speak(bad, bad), quiet);
+            assert_eq!(speak(0.5, bad), speak(0.5, 0.0));
+        }
+        assert_eq!(speak(5.0, 5.0), speak(1.0, 1.0));
+    }
+
+    #[test]
+    fn idle_smiles_rarely() {
         let mut animator = Animator::new(8);
         let mut starts = Vec::new();
         let mut before = false;
