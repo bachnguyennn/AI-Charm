@@ -111,21 +111,22 @@ No GPIO can mute or switch off the amplifier. The converter mutes itself after
 microphone uses I2S1 and DMA channel 1, the speaker I2S0 and DMA channel 2, and the
 LCD DMA channel 0, so they do not share anything.
 
-Measured on this board on 2026-12-31, with recordings of 2.0 and 2.5 seconds:
+Measured on this board on 2026-12-31, with recordings of 2 to 7 seconds:
 
 | Measurement | Result |
 |---|---|
-| Recording | 15,993 Hz, 0 dropped buffers, 0 clipped samples |
-| Playback | 15,989 Hz, no gaps |
+| Recording | 15,987 to 15,997 Hz, 0 dropped buffers, 0 clipped samples |
+| Playback | 15,983 to 15,995 Hz, no gaps |
+| From a tap to the end of the sound | About 0.1 s |
 | From letting go to sound | 650 ms, of which 600 ms are Tick thinking on purpose |
-| Audio work per frame | Recording 515 us average, 950 us at most; playback 250 and 395 us |
-| Frame rate | 60 fps; frame work 14.0 ms at most in a conversation, limit 16.7 ms |
+| Audio work per frame | Recording 515 us average, 1,022 us at most; playback 270 and 395 us |
+| Frame rate | 60 fps; frame work 15.1 ms at most in a conversation, limit 16.7 ms |
 | Memory | 480,000 bytes of PSRAM for the recording; 48,256 bytes of internal DMA buffers for screen, microphone, and speaker; 12.1 KB of stack at most |
-| Room, letting go, voice | -84, -71, and -43 dBFS |
+| Room, letting go, voice | -84, -71, and -43 to -31 dBFS |
 
 Four recordings without speech were not played. The user heard the test tone and the
-repeated voice. Longer and louder recordings have
-not been measured.
+repeated voice, and reported no crackling or hiss. The 15 second limit has not been
+reached on the board yet; the longest recording was 7 seconds.
 
 `I2C` and `UART` have similar connectors but carry 3.3 V. Never plug the speaker in
 there.

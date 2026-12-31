@@ -42,13 +42,13 @@ not the full product vision.
   times are in [design/performance.md](design/performance.md).
 - Speaker: a 440 Hz test tone, heard by the user on 2026-12-31.
 - Voice repeat: hold, speak, let go, and Tick says it again with its mouth following
-  the sound. The user confirmed that it works on 2026-12-31. Measurements are in
+  the sound. The user confirmed the sound, stopping with a tap, and the darker screen
+  during sleep on 2026-12-31. Measurements are in
   [HARDWARE.md](HARDWARE.md).
 
 ## In progress
 
-- Voice repeat on the board: not tried yet are a full 15 seconds, stopping Tick with
-  a tap, and loud speech. The adaptive gain was added after the user's test.
+- Voice repeat on the board: the 15 second limit is only tested on the desktop.
 - Battery: only researched, see [HARDWARE.md](HARDWARE.md). The screen dims and the
   animation slows down during sleep; nothing else saves power yet.
 - Hardware research: official board data has been consulted. The board is revision 2.1.
