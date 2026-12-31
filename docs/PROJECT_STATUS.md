@@ -7,25 +7,24 @@ not the full product vision.
 
 - Existing Rust project audited; baseline suite passed 32 tests before the
   current rendering work.
-- Rust modules cover events, state transitions, geometry, sprite rendering,
-  layered character drawing, eye state/rendering, blink timing, and the minifb
-  simulator.
-- Simulator renders the clock face, arms, gloves, eyebrows, smile, both eyes,
-  and non-blocking blink updates.
-- Eye pupil gaze is clamped so the rectangular pupil stays inside the eye's
-  elliptical white.
+- Rust modules cover events, state transitions, geometry, the face, its motion,
+  and the minifb simulator.
+- Tick's redesigned face has 13 expressions in the simulator. The owner chose
+  concept B, Playful, on 2026-12-31 from [three concepts](design/sheets/concepts.png).
+  The design is described in [design/](design/SPEC.md).
 - FastAPI backend exists in `backend/` and runs in mock mode with no AI keys.
 - Backend provides a bounded mock voice API, exact action allowlist, and
   optional production shared-secret authentication.
 - Simulator generates and renders the configured portfolio QR code offline;
   an independent decoder test verifies its payload.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
-  title indicator, and terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 59 passed.
+  title indicator, an expression preview via `cargo run -- --faces`, and
+  terminal mode via `cargo run -- --terminal`.
+- Rust test suite: 99 passed.
 - Backend test suite: 8 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
-- LCD output at 60 fps with 12 to 15 ms of work per frame, using 1,036,800 bytes
+- LCD output at 60 fps with the old clock face, with 12 to 15 ms of work per frame, using 1,036,800 bytes
   of PSRAM for two frames and 28,800 bytes of internal RAM for transfers. The
   user confirmed colors, orientation, and Tick's blinking face on 2026-12-31.
 - Touch input across the whole screen, with Tick's eyes following the finger.
@@ -41,13 +40,14 @@ not the full product vision.
 
 ## In progress
 
-- Facial system: arm animation remains.
+- Redesigned face on the board: the firmware builds with it but has not been
+  flashed, so its speed, colors, and picture there are not verified. The board
+  results above are from the old clock face.
 - Hardware research: official board data has been consulted; physical board
   revision is not identified.
 
 ## Not implemented
 
-- In-window visual debug overlays.
 - Speech recognition, language model, speech synthesis,
   and audio playback.
 - Rate limiting and device/client integration.
@@ -57,10 +57,8 @@ not the full product vision.
 ## Validation and limits
 
 - The desktop Rust code compiles and its tests pass on Windows.
-- Rust formatting passes. Clippy runs with unused-code warnings because some
-  earlier lesson modules and the retained terminal mode are not currently used
-  by the graphical entry point.
+- Rust formatting passes. Clippy warns that `CharmState::Error` is never
+  constructed, because nothing can fail in the simulator yet.
 - Backend tests pass locally; backend behavior is deterministic mock behavior.
-- No simulator screenshot has been captured.
 - Do not infer firmware, Wi-Fi, or battery readiness from the
   desktop simulation.

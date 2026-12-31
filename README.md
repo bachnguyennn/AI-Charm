@@ -2,25 +2,24 @@
 
 Tick is a desktop-first Rust simulator for a future wearable ESP32-S3
 companion. The current simulator uses `minifb` to render a 360 x 360 round
-display with an orange clock face, hour markings, cream eyes, and a
-time-driven blink, plus arms with cream gloves and different faces for idle,
-listening, thinking, and speaking.
+display that is Tick's whole face: dark green eyes and a crooked smile on mint,
+with 13 expressions that blend into each other.
+
+![Tick's expressions](docs/design/sheets/expressions.png)
+
 A separate FastAPI backend currently provides deterministic mock responses.
 
 ## Current features
 
-- Circular display geometry and clipped framebuffer rendering.
-- Reusable circle and ellipse drawing.
-- A clock face with twelve hour markings.
-- Static arm and glove layers.
-- Idle, listening, thinking, and speaking expressions.
-- Eye state, bounded pupil gaze, pixelated pupils, and highlights.
-- Non-blocking, deterministic-testable blink animation.
+- 13 expressions from one small set of numbers, drawn with smooth edges.
+- Blinking, glances, breathing, and interruptible changes from a seeded,
+  testable animator.
+- Only the changed parts of the screen are redrawn.
+- Tick gets sleepy after a minute without a touch, then sleeps until the next one.
 - Offline portfolio QR display with an independent decode test.
 - A local FastAPI mock API with request validation and no external AI calls.
 
-Features still planned include animated arms,
-in-window debug overlays, and real speech processing. Firmware in
+Features still planned include real speech processing. Firmware in
 [firmware/](./firmware/README.md) draws Tick on the ESP32-S3 board's screen.
 
 ## Requirements
@@ -48,13 +47,23 @@ Simulator controls:
 - After you let go, Tick thinks for 3 seconds, speaks for 4, then goes idle.
   **R** skips the thinking and **Enter** skips the speaking.
 - **Q** displays the configured portfolio QR code.
-- **Arrow keys** or mouse movement move the pupils; **C** centers their gaze.
+- **Arrow keys** or mouse movement lead the eyes; **C** lets Tick look around freely.
 - **D** toggles the debug indicator in the window title.
 - The QR state automatically returns to Idle after five seconds.
 
-The desktop currently keeps three 360 x 360 `u32` buffers: the character
-background, cached QR frame, and working frame. Together they use 1,555,200
-bytes (about 1.48 MiB).
+To preview every expression without a conversation, run `cargo run -- --faces`:
+**Left/Right** change the expression, **Space** adds a made-up voice, holding the
+mouse leads the eyes, **A** stops the animation, and **S** saves a screenshot.
+
+To change how Tick looks, edit the table `proportions` in `src/face.rs` (one row
+per expression) and the colors above it. Timing is at the top of `src/motion.rs`,
+and when each expression appears is in `expression` in `src/state.rs`. Then update
+the pictures with [uv](https://docs.astral.sh/uv/):
+
+```powershell
+cargo run --release -- --export target/faces
+uv run tools/contact_sheet.py target/faces docs/design/sheets
+```
 
 ## Run the backend
 
@@ -99,8 +108,9 @@ py -m pytest -q
 ## Architecture
 
 ```text
-main -> simulator -> character + eyes + animation + QR
-                   -> geometry
+main -> simulator -> motion -> face
+                  -> painter -> face -> raster
+                  -> QR + geometry
                    -> event + state (shared transitions)
 display (terminal path, retained for later)
 backend/ (independent FastAPI mock)

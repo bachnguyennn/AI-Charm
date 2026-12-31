@@ -1,10 +1,11 @@
 # Tick firmware
 
-Shows Tick's blinking face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
+Shows Tick's face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
 over the built-in USB serial port. Tick looks at your finger while you touch the
 screen. Holding a finger still for half a second turns on the microphone, and
 Tick moves with your voice. Letting go turns it off and makes Tick think, speak,
-and go idle, on fixed times because there is no AI or speaker output yet. A double tap shows the portfolio QR code for 20 seconds. The speaker, Wi-Fi,
+and go idle, on fixed times because there is no AI or speaker output yet. After a minute without a touch
+Tick gets sleepy, then sleeps until the next touch. A double tap shows the portfolio QR code for 20 seconds. The speaker, Wi-Fi,
 and battery control are not configured.
 
 - `src/lcd.rs`: ST77916 display driver

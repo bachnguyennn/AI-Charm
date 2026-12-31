@@ -2,24 +2,24 @@
 #![no_main]
 
 // The renderer is shared with the desktop simulator.
-#[path = "../../src/animation.rs"]
-mod animation;
 #[path = "../../src/audio.rs"]
 mod audio;
-#[path = "../../src/character.rs"]
-mod character;
 #[allow(dead_code)]
 #[path = "../../src/event.rs"]
 mod event;
-#[path = "../../src/expression.rs"]
-mod expression;
 #[allow(dead_code)]
-#[path = "../../src/eyes.rs"]
-mod eyes;
+#[path = "../../src/face.rs"]
+mod face;
 #[path = "../../src/gesture.rs"]
 mod gesture;
+#[path = "../../src/motion.rs"]
+mod motion;
+#[path = "../../src/painter.rs"]
+mod painter;
 #[path = "../../src/qr.rs"]
 mod qr;
+#[path = "../../src/raster.rs"]
+mod raster;
 #[allow(dead_code)]
 #[path = "../../src/state.rs"]
 mod state;
@@ -31,9 +31,7 @@ mod panel_init;
 mod stack;
 mod touch;
 
-use animation::BlinkAnimator;
 use audio::{Loudness, VoiceMeter, dbfs};
-use character::draw_character_body;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
@@ -48,14 +46,16 @@ use esp_hal::{
     time::{Duration, Instant},
 };
 use event::CharmEvent;
-use expression::{BOUNDS, Motion, draw_expression};
-use eyes::{LEFT_EYE, RIGHT_EYE};
+use face::Expression;
 use gesture::GestureDetector;
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use mic::Mic;
+use motion::{Animator, Input};
+use painter::{Painter, outgoing};
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
-use state::{CharmState, handle_event, simulated_event};
+use raster::{Canvas, Rect};
+use state::{CharmState, expression, handle_event, simulated_event};
 use touch::Touch;
 
 // App descriptor required by the ESP-IDF bootloader.
@@ -71,13 +71,17 @@ const AUDIO_REPORT_INTERVAL: Duration = Duration::from_millis(250);
 /// broken touch controller cannot keep the microphone on.
 const MAX_TOUCH_FAILURES: u32 = 3;
 
-/// The only part of the face that changes between frames.
-const EXPRESSION: Area = Area {
-    left: BOUNDS.0,
-    top: BOUNDS.1,
-    right: BOUNDS.2,
-    bottom: BOUNDS.3,
-};
+fn send(lcd: &mut Lcd, frame: &[u32], areas: &[Rect]) {
+    for area in outgoing(areas) {
+        let area = Area {
+            left: area.left as usize,
+            top: area.top as usize,
+            right: area.right as usize,
+            bottom: area.bottom as usize,
+        };
+        lcd.draw(frame, area).unwrap();
+    }
+}
 
 #[main]
 fn main() -> ! {
@@ -100,16 +104,15 @@ fn main() -> ! {
     );
     let (memory, memory_size) = psram.raw_parts();
     let frame_bytes = PIXELS * size_of::<u32>();
-    assert!(memory_size >= 2 * frame_bytes, "PSRAM is not available");
+    assert!(memory_size >= frame_bytes, "PSRAM is not available");
     // SAFETY: PSRAM is mapped, large enough, aligned, zeroed here, and used
-    // only through these two non-overlapping slices.
-    let (base, frame) = unsafe {
-        memory.write_bytes(0, 2 * frame_bytes);
-        core::slice::from_raw_parts_mut(memory.cast::<u32>(), 2 * PIXELS).split_at_mut(PIXELS)
+    // only through this slice.
+    let frame = unsafe {
+        memory.write_bytes(0, frame_bytes);
+        core::slice::from_raw_parts_mut(memory.cast::<u32>(), PIXELS)
     };
     info!(
-        "Memory: {} of {memory_size} PSRAM bytes for 2 frames, {TRANSFER_BYTES} internal bytes for DMA",
-        2 * frame_bytes
+        "Memory: {frame_bytes} of {memory_size} PSRAM bytes for the frame, {TRANSFER_BYTES} internal bytes for DMA"
     );
 
     let mut i2c = I2c::new(peripherals.I2C0, I2cConfig::default())
@@ -142,17 +145,12 @@ fn main() -> ! {
     )
     .unwrap();
 
-    draw_character_body(base, WIDTH, HEIGHT);
-    frame.copy_from_slice(base);
     let mut state = CharmState::Idle;
-    let mut eyes = [LEFT_EYE, RIGHT_EYE];
     let start = core::time::Duration::ZERO;
-    let motion = Motion {
-        now: start,
-        openness: 1.0,
-        voice: 0.0,
-    };
-    draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, motion);
+    let mut animator = Animator::new(0x5449_434B);
+    let mut painter = Painter::new(&mut Canvas::new(frame, WIDTH, HEIGHT));
+    let face = animator.update(start, expression(&state, start, start), Input::default());
+    painter.draw(&mut Canvas::new(frame, WIDTH, HEIGHT), &face);
     lcd.draw(frame, FULL_SCREEN).unwrap();
     backlight.set_high();
     info!("Tick on screen after {} ms", started.elapsed().as_millis());
@@ -186,6 +184,7 @@ fn main() -> ! {
             .build(),
         dma_rx_stream_buffer!(mic::BUFFER_BYTES, mic::CHUNK_BYTES),
     );
+    let mut mic_failed = false;
     let mut voice = VoiceMeter::default();
     let mut loudness = Loudness::default();
     let mut slowest_audio_frame = Duration::ZERO;
@@ -195,8 +194,8 @@ fn main() -> ! {
     let qr_code = encode_portfolio_qr(&mut qr_storage).unwrap();
     let mut gesture = GestureDetector::default();
     let mut state_started_at = start;
+    let mut touched_at = start;
 
-    let mut blink = BlinkAnimator::new(0x5449_434B);
     let animation_start = Instant::now();
     let mut report_start = animation_start;
     let (mut frames, mut slowest, mut busy) = (0u32, Duration::ZERO, Duration::ZERO);
@@ -204,8 +203,10 @@ fn main() -> ! {
         let frame_start = Instant::now();
         let now = core::time::Duration::from_micros(animation_start.elapsed().as_micros());
 
+        let mut is_touch_certain = false;
         let position = match touch.as_mut().map(Touch::read) {
             Some(Ok(position)) => {
+                is_touch_certain = true;
                 touch_failures = 0;
                 position
             }
@@ -222,6 +223,9 @@ fn main() -> ! {
             _ => {}
         }
         last_touch = position;
+        if position.is_some() {
+            touched_at = now;
+        }
 
         let elapsed = now.saturating_sub(state_started_at);
         let event = gesture.update(now, position).or_else(|| match &state {
@@ -236,15 +240,26 @@ fn main() -> ! {
             state_started_at = now;
         }
 
-        // The microphone runs only while a finger holds Tick.
-        let should_listen = state == CharmState::Listening && position.is_some();
-        if should_listen && !mic.is_running() {
+        // The microphone runs only while a finger holds Tick. A failed touch read
+        // can never start it, and stops it after `MAX_TOUCH_FAILURES`.
+        let should_listen = state == CharmState::Listening
+            && position.is_some()
+            && (is_touch_certain || mic.is_running());
+        if state != CharmState::Listening {
+            mic_failed = false;
+        }
+        if should_listen && !mic.is_running() && !mic_failed {
             mic.start();
+            mic_failed = !mic.is_running();
             voice.restart();
             loudness = Loudness::default();
             slowest_audio_frame = Duration::ZERO;
             audio_report_start = Instant::now();
-            info!("Microphone on");
+            if mic_failed {
+                error!("The microphone did not start");
+            } else {
+                info!("Microphone on");
+            }
         } else if !should_listen && mic.is_running() {
             let stats = mic.stop();
             let elapsed = stats.elapsed().as_micros();
@@ -285,33 +300,30 @@ fn main() -> ! {
         }
 
         let is_showing_qr = state == CharmState::ShowingQR;
-        if is_showing_qr != was_showing_qr {
-            frame.copy_from_slice(base);
-            if is_showing_qr {
-                draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
+        if is_showing_qr {
+            if !was_showing_qr {
+                let areas = painter.erase(&mut Canvas::new(frame, WIDTH, HEIGHT));
+                let code = draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
+                painter.covered(code);
+                animator.restart();
+                let [a, b, c, d, e, f] = areas;
+                send(&mut lcd, frame, &[a, b, c, d, e, f, code]);
             }
-            lcd.draw(frame, FULL_SCREEN).unwrap();
-        }
-
-        if !is_showing_qr {
-            for eye in &mut eyes {
-                match position {
-                    // Same gaze scale as the simulator's mouse.
-                    Some((x, y)) => eye.look_at((x - eye.x) / 4, (y - eye.y) / 4),
-                    None => eye.reset_gaze(),
-                }
-            }
-            let motion = Motion {
-                now,
-                openness: blink.update(now),
+        } else {
+            let input = Input {
                 voice: voice.level(),
+                microphone: mic.is_running(),
+                look: position.map(|(x, y)| (x as f32 / 180.0 - 1.0, y as f32 / 180.0 - 1.0)),
             };
-            for y in EXPRESSION.top..EXPRESSION.bottom {
-                let row = y * WIDTH + EXPRESSION.left..y * WIDTH + EXPRESSION.right;
-                frame[row.clone()].copy_from_slice(&base[row]);
-            }
-            draw_expression(frame, WIDTH, HEIGHT, &state, &eyes, motion);
-            lcd.draw(frame, EXPRESSION).unwrap();
+            let elapsed = now.saturating_sub(state_started_at);
+            let expression = if mic_failed {
+                Expression::Error
+            } else {
+                expression(&state, elapsed, now.saturating_sub(touched_at))
+            };
+            let face = animator.update(now, expression, input);
+            let areas = painter.draw(&mut Canvas::new(frame, WIDTH, HEIGHT), &face);
+            send(&mut lcd, frame, &areas);
         }
 
         let work = frame_start.elapsed();

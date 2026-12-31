@@ -1,18 +1,32 @@
-mod animation;
 #[cfg(test)] // used by the firmware, tested here
 mod audio;
-mod character;
 mod display;
 mod event;
-mod expression;
-mod eyes;
+mod face;
 mod geometry;
 #[cfg(test)] // used by the firmware, tested here
 mod gesture;
+mod motion;
+mod painter;
 mod qr;
+mod raster;
 mod simulator;
-mod sprite;
 mod state;
+mod studio;
+
+// The old clock theme. Nothing uses it, but its tests still run.
+#[cfg(test)]
+mod animation;
+#[cfg(test)]
+mod character;
+#[cfg(test)]
+mod expression;
+#[cfg(test)]
+#[allow(dead_code)]
+mod eyes;
+#[cfg(test)]
+#[allow(dead_code)]
+mod sprite;
 
 use display::display_state;
 use event::CharmEvent;
@@ -66,10 +80,17 @@ fn run_terminal() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--terminal") {
-        run_terminal();
-        Ok(())
-    } else {
-        simulator::run_simulator()
+    let mut arguments = std::env::args().skip(1);
+    match arguments.next().as_deref() {
+        Some("--terminal") => {
+            run_terminal();
+            Ok(())
+        }
+        Some("--faces") => studio::run_preview(),
+        Some("--export") => {
+            let folder = arguments.next().ok_or("Usage: --export <folder>")?;
+            Ok(studio::export(folder.as_ref())?)
+        }
+        _ => simulator::run_simulator(),
     }
 }

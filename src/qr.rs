@@ -1,3 +1,4 @@
+use crate::raster::Rect;
 use qrcodegen_no_heap::{DataTooLong, QrCode, QrCodeEcc, Version};
 
 pub const PORTFOLIO_URL: &str = "https://bachnguyennn.github.io/";
@@ -25,12 +26,13 @@ pub fn encode_portfolio_qr(storage: &mut QrStorage) -> Result<QrCode<'_>, DataTo
     )
 }
 
+/// Returns the area of the code with its white border.
 pub fn draw_qr_code(
     buffer: &mut [u32],
     width: usize,
     height: usize,
     qr_code: &QrCode,
-) -> Result<(), &'static str> {
+) -> Result<Rect, &'static str> {
     let Some(required_len) = width.checked_mul(height) else {
         return Err("QR framebuffer dimensions overflow");
     };
@@ -65,7 +67,12 @@ pub fn draw_qr_code(
         }
     }
 
-    Ok(())
+    Ok(Rect {
+        left: start_x as i32,
+        top: start_y as i32,
+        right: (start_x + rendered_size) as i32,
+        bottom: (start_y + rendered_size) as i32,
+    })
 }
 
 #[cfg(test)]
@@ -109,9 +116,14 @@ mod tests {
         let background = 0x0018_1818;
         let mut buffer = vec![background; width * height];
 
-        draw_qr_code(&mut buffer, width, height, &qr_code).unwrap();
+        let area = draw_qr_code(&mut buffer, width, height, &qr_code).unwrap();
 
-        assert_eq!(buffer[0], background);
+        for (index, pixel) in buffer.iter().enumerate() {
+            let (x, y) = ((index % width) as i32, (index / width) as i32);
+            let inside =
+                (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
+            assert_eq!(*pixel != background, inside, "{x},{y}");
+        }
         assert!(buffer.contains(&QR_LIGHT_COLOR));
         assert!(buffer.contains(&QR_DARK_COLOR));
     }

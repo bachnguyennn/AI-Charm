@@ -1,5 +1,11 @@
 use crate::event::CharmEvent;
+use crate::face::Expression;
 use core::time::Duration;
+
+/// Tick is glad for a moment after a conversation, and when it wakes up.
+const GLAD_TIME: Duration = Duration::from_millis(1_500);
+const SLEEPY_AFTER: Duration = Duration::from_secs(60);
+const SLEEPING_AFTER: Duration = Duration::from_secs(75);
 
 #[derive(Debug, PartialEq)]
 pub enum CharmState {
@@ -30,6 +36,24 @@ pub fn handle_event(state: &mut CharmState, event: CharmEvent) -> bool {
     }
 }
 
+/// The face for `state`, which began `elapsed` ago. `untouched` is the time
+/// since the last touch.
+pub fn expression(state: &CharmState, elapsed: Duration, untouched: Duration) -> Expression {
+    match state {
+        CharmState::Listening => Expression::Listening,
+        CharmState::Thinking => Expression::Thinking,
+        CharmState::Speaking => Expression::Speaking,
+        CharmState::Error => Expression::Error,
+        CharmState::ShowingQR => Expression::Idle,
+        CharmState::Idle => match elapsed.min(untouched) {
+            _ if elapsed < GLAD_TIME => Expression::Happy,
+            quiet if quiet >= SLEEPING_AFTER => Expression::Sleeping,
+            quiet if quiet >= SLEEPY_AFTER => Expression::Sleepy,
+            _ => Expression::Idle,
+        },
+    }
+}
+
 /// Stands in for the backend and speaker, so a conversation finishes by itself.
 /// shortcut: fixed times, replace when real responses and audio exist
 pub fn simulated_event(state: &CharmState, elapsed: Duration) -> Option<CharmEvent> {
@@ -47,6 +71,23 @@ pub fn simulated_event(state: &CharmState, elapsed: Duration) -> Option<CharmEve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_tick_is_glad_then_calm_then_sleeps_until_a_touch() {
+        let seconds = Duration::from_secs;
+        let idle = |elapsed, untouched| {
+            expression(&CharmState::Idle, seconds(elapsed), seconds(untouched))
+        };
+
+        assert_eq!(idle(0, 0), Expression::Happy);
+        assert_eq!(idle(2, 90), Expression::Idle);
+        assert_eq!(idle(59, 59), Expression::Idle);
+        assert_eq!(idle(60, 60), Expression::Sleepy);
+        assert_eq!(idle(75, 75), Expression::Sleeping);
+        assert_eq!(idle(900, 0), Expression::Idle);
+        let listening = expression(&CharmState::Listening, seconds(90), seconds(90));
+        assert_eq!(listening, Expression::Listening);
+    }
 
     #[test]
     fn a_conversation_finishes_by_itself_after_the_button_is_released() {

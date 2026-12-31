@@ -1,11 +1,10 @@
-use crate::animation::BlinkAnimator;
-use crate::character::draw_character_body;
 use crate::event::CharmEvent;
-use crate::expression::{Motion, draw_expression};
-use crate::eyes::{LEFT_EYE, RIGHT_EYE};
 use crate::geometry::is_inside_display;
+use crate::motion::{Animator, Input};
+use crate::painter::Painter;
 use crate::qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
-use crate::state::{CharmState, handle_event, simulated_event};
+use crate::raster::Canvas;
+use crate::state::{CharmState, expression, handle_event, simulated_event};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::mem::discriminant;
 use std::time::{Duration, Instant};
@@ -13,43 +12,30 @@ use std::time::{Duration, Instant};
 const WIDTH: usize = 360;
 const HEIGHT: usize = 360;
 const BACKGROUND_COLOR: u32 = 0x0018_1818;
-const DISPLAY_COLOR: u32 = 0x0000_0000;
 
 pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
     let mut window = Window::new("AI Charm", WIDTH, HEIGHT, WindowOptions::default())?;
     window.set_target_fps(60);
-    let mut buffer: Vec<u32> = vec![0; WIDTH * HEIGHT];
-
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let index = y * WIDTH + x;
-            buffer[index] = if is_inside_display(x as i32, y as i32) {
-                DISPLAY_COLOR
-            } else {
-                BACKGROUND_COLOR
-            };
-        }
-    }
-
-    draw_character_body(&mut buffer, WIDTH, HEIGHT);
-    let background = buffer.clone();
+    let mut frame = vec![0; WIDTH * HEIGHT];
+    let mut shown = vec![BACKGROUND_COLOR; WIDTH * HEIGHT];
+    let mut painter = Painter::new(&mut Canvas::new(&mut frame, WIDTH, HEIGHT));
+    let mut animator = Animator::new(0x5449_434B);
     let mut qr_storage = EMPTY_QR_STORAGE;
     let qr_code = encode_portfolio_qr(&mut qr_storage).map_err(|error| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
     })?;
-    let mut qr_background = background.clone();
-    draw_qr_code(&mut qr_background, WIDTH, HEIGHT, &qr_code)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    let mut eyes = [LEFT_EYE, RIGHT_EYE];
     let mut state = CharmState::Idle;
+    let mut showed_qr = false;
     let mut debug_enabled = false;
     let mut space_was_down = false;
     let mut mouse_was_down = false;
-    let mut last_mouse_pos = None;
+    let mut touched_at = Duration::ZERO;
+    // Where the mouse or the arrow keys point. Without it Tick looks around.
+    let mut gaze = None;
+    let mut last_mouse_pos = window.get_mouse_pos(MouseMode::Pass);
     let mut last_state = discriminant(&state);
     let mut state_started_at = Duration::ZERO;
     let start_time = Instant::now();
-    let mut blink = BlinkAnimator::new(0x5449_434B);
     update_title(&mut window, &state, debug_enabled);
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
@@ -123,32 +109,23 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         let vertical = i32::from(window.is_key_pressed(Key::Down, KeyRepeat::No))
             - i32::from(window.is_key_pressed(Key::Up, KeyRepeat::No));
         if horizontal != 0 || vertical != 0 {
-            for eye in &mut eyes {
-                eye.look_at(
-                    eye.pupil_offset_x + horizontal * 3,
-                    eye.pupil_offset_y + vertical * 3,
-                );
-            }
+            let (x, y) = gaze.unwrap_or_default();
+            let step = |from: f32, by: i32| (from + by as f32 * 0.25).clamp(-1.0, 1.0);
+            gaze = Some((step(x, horizontal), step(y, vertical)));
         }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
-            for eye in &mut eyes {
-                eye.reset_gaze();
-            }
+            gaze = None;
         }
-
-        if let Some(mouse_pos @ (mouse_x, mouse_y)) = window.get_mouse_pos(MouseMode::Pass)
-            && last_mouse_pos != Some(mouse_pos)
-        {
-            for eye in &mut eyes {
-                eye.look_at(
-                    (mouse_x.round() as i32 - eye.x) / 4,
-                    (mouse_y.round() as i32 - eye.y) / 4,
-                );
-            }
-            last_mouse_pos = Some(mouse_pos);
+        let mouse_pos = window.get_mouse_pos(MouseMode::Pass);
+        if mouse_pos != last_mouse_pos {
+            gaze = mouse_pos.map(direction);
+            last_mouse_pos = mouse_pos;
         }
 
         let now = start_time.elapsed();
+        if mouse_is_down || space_is_down {
+            touched_at = now;
+        }
         if discriminant(&state) != last_state {
             last_state = discriminant(&state);
             state_started_at = now;
@@ -161,25 +138,53 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(event) = event {
             transition(&mut window, &mut state, event, debug_enabled);
         }
-        let is_showing_qr = matches!(&state, CharmState::ShowingQR);
-        buffer.copy_from_slice(if is_showing_qr {
-            &qr_background
+        let is_showing_qr = state == CharmState::ShowingQR;
+        if is_showing_qr {
+            if !showed_qr {
+                animator.restart();
+                painter.erase(&mut Canvas::new(&mut frame, WIDTH, HEIGHT));
+                painter.covered(draw_qr_code(&mut frame, WIDTH, HEIGHT, &qr_code)?);
+            }
         } else {
-            &background
-        });
-        if !is_showing_qr {
-            let motion = Motion {
-                now,
-                openness: blink.update(now),
+            let input = Input {
                 // There is no microphone here, so Tick hears a made-up voice.
-                voice: (now.as_secs_f32() * 4.0).sin().max(0.0),
+                voice: made_up_voice(now),
+                microphone: state == CharmState::Listening,
+                look: gaze,
             };
-            draw_expression(&mut buffer, WIDTH, HEIGHT, &state, &eyes, motion);
+            let elapsed = now.saturating_sub(state_started_at);
+            let expression = expression(&state, elapsed, now.saturating_sub(touched_at));
+            let face = animator.update(now, expression, input);
+            painter.draw(&mut Canvas::new(&mut frame, WIDTH, HEIGHT), &face);
         }
-        window.update_with_buffer(&buffer, WIDTH, HEIGHT)?;
+        showed_qr = is_showing_qr;
+        show(&frame, &mut shown);
+        window.update_with_buffer(&shown, WIDTH, HEIGHT)?;
     }
 
     Ok(())
+}
+
+/// Copies the frame and hides the corners that the round screen does not have.
+pub fn show(frame: &[u32], shown: &mut [u32]) {
+    for (index, (pixel, shown)) in frame.iter().zip(shown).enumerate() {
+        if is_inside_display((index % WIDTH) as i32, (index / WIDTH) as i32) {
+            *shown = *pixel;
+        }
+    }
+}
+
+/// From the center of the screen to `position`, from -1.0 to 1.0 each.
+pub fn direction((x, y): (f32, f32)) -> (f32, f32) {
+    (x / 180.0 - 1.0, y / 180.0 - 1.0)
+}
+
+/// Words with pauses.
+pub fn made_up_voice(now: Duration) -> f32 {
+    let time = now.as_secs_f32();
+    let words = (time * 9.0).sin() * 0.3 + 0.6;
+    let pause = ((time * 1.9).sin() * 4.0 + 2.0).clamp(0.0, 1.0);
+    words * pause
 }
 
 fn transition(window: &mut Window, state: &mut CharmState, event: CharmEvent, debug_enabled: bool) {

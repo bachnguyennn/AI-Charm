@@ -11,13 +11,15 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Latest verified result: `cargo test` passed 59 tests covering state
-transitions, expressions, audio measurements, touch gestures, geometry boundaries, sprite clipping/scaling, clock and character
-layer rendering, eye behavior and gaze bounds, deterministic blink timing, and
-QR rendering with independent payload decoding.
-Formatting, `cargo check`, and `cargo clippy --all-targets` passed. Clippy
-reported unused-code warnings for retained lesson modules and unfinished
-features.
+Latest verified result: `cargo test` passed 99 tests covering state transitions,
+face geometry, smooth drawing and clipping, blinking, expression changes and their
+interruption, gaze limits, partial redraws, the pixel budget per frame, frame-rate
+independence, audio measurements, touch gestures, and QR rendering with
+independent payload decoding. 24 of them still test the previous clock theme.
+Formatting, `cargo check`, and `cargo clippy --all-targets` passed.
+
+How the face looks is reviewed from exported pictures, as described in the
+`visual-regression-review` skill and the reviews in `docs/design/`.
 
 ## Python mock backend
 
@@ -35,6 +37,5 @@ security.
 
 ## Not yet covered
 
-Interactive simulator behavior, expression layers, broader animation
-behavior, speaker output, firmware, and physical hardware remain future test
-targets.
+Interactive simulator behavior, speaker output, firmware, and physical hardware
+remain future test targets.
