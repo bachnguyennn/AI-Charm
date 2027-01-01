@@ -47,5 +47,38 @@
   use the same player without a change to the driver or the mouth.
 - No battery pin is used until the board revision and a battery have been checked.
 - Shared renderer modules use `core` and `libm` instead of `std`.
+
+## Network
+
+- The network has its own core. The picture and the sound need attention every 17 ms, and
+  one encryption step takes longer than that.
+- One buffer of 480,000 bytes serves the recording and then the reply. It moves between the
+  cores by ownership, so the compiler rules out that both use it.
+- HTTPS with mbedTLS. Tick trusts one certificate authority, made on the developer's
+  computer, and checks the name and the dates. Without the time from a time server nothing
+  is trusted. There is no way to switch any of this off. `embedded-tls` was rejected: it
+  does not check that a signing certificate is allowed to sign.
+- Time servers are not authenticated. Somebody who controls the network could make Tick
+  accept an expired certificate of the right authority, but not one of another. A time
+  before the build is refused, and after a failed date check Tick asks again.
+- Nothing is repeated by itself. A repeated question could do something twice.
+- A normal build never repeats a recording, not even without a network, so that nobody can
+  take it for an answer. It does not even build without a configured backend.
+  `--features echo` builds the old offline version.
+- If the touch sensor stops answering during a recording, the recording is thrown away.
+  Nobody knows then whether the finger let go on purpose.
+- Setup needs somebody who holds the device: double tap, then hold the code. The network's
+  password and the page's address are random, new every time, and only on the screen. The
+  page is not encrypted itself; the network's password protects it. It closes after five
+  minutes, a tap, 30 wrong requests, or success.
+- **Saved Wi-Fi passwords and the device credential can be read from the flash by anybody
+  who has the board and a USB cable.** Preventing that needs flash encryption, which burns
+  eFuses and cannot be undone, so it is not used. After a loss: change the Wi-Fi password
+  and run `backend/dev_setup.py --force`, which makes the old credential useless.
+- The settings use the last 8 KB of the `nvs` partition, two copies with a checksum, so that
+  a power cut while saving keeps the old ones.
+
+## Desktop and tools
+
 - The desktop simulator must remain independently buildable without the ESP32
   toolchain.

@@ -60,7 +60,39 @@ below.
 - **Saving power:** the screen's light is switched 24,000 times per second. Being on for
   20% of the time looks darker and uses less.
 
-Traits, lifetimes, generics, event queues, and HTTP/HTTPS
+## One owner for the recording
+
+A `Question` holds the recording itself, not a reference:
+
+```rust
+let recording = core::mem::replace(&mut recording, Recording::new(&mut []));
+net::QUESTIONS.try_send(Question { turn, recording });
+```
+
+`try_send` takes the `Question`. After that line the first core cannot touch those 480,000
+bytes, and the compiler refuses to build code that tries. The second core sends them,
+writes the reply over them, and gives them back in an `Answer`. In many languages this
+needs a lock or a careful comment. Here it is a type. `mem::replace` leaves an empty
+recording behind, because a variable must always hold something.
+
+**Exercise:** in `firmware/src/main.rs`, use `question.recording` after sending a `question`.
+Read the error (E0382, use of moved value) and explain which line gave the recording away.
+Then try `(turn, recording)` in `answer` in `net.rs`: what happens if you forget to send the
+recording back? The compiler does not catch that one, so the code says it in a comment.
+
+## How a secure connection works
+
+- **Certificate authority:** a key pair on your computer. Tick contains only its public
+  half and trusts what it signed.
+- **Handshake:** the server proves that it owns the key for its name, and both agree on a
+  secret that nobody who listens can work out.
+- **Device credential:** the certificate proves the server to Tick. The credential proves
+  Tick to the server.
+- **Time:** certificates end on a date, and the board has no idea what day it is after it
+  was off. So it asks a time server first.
+- **Fail closed:** if any check fails there is no connection at all.
+
+Traits, lifetimes, generics, and event queues
 will be introduced when those features are implemented. They are
 not prerequisites to understanding the current desktop renderer.
 

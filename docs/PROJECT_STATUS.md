@@ -20,8 +20,8 @@ not the full product vision.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
   title indicator, an expression preview via `cargo run -- --faces`, and
   terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 121 passed.
-- Backend test suite: 8 passed.
+- Rust test suite: 151 passed.
+- Backend test suite: 71 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.
 - LCD output at 60 fps with the old clock face, with 12 to 15 ms of work per frame, using 1,036,800 bytes
@@ -46,6 +46,26 @@ not the full product vision.
   during sleep on 2026-12-31. Measurements are in
   [HARDWARE.md](HARDWARE.md).
 
+## Wi-Fi and voice turns (milestones M0 to M2)
+
+Planned, implemented, desktop-tested, hardware-tested, and confirmed by the owner are
+different things. Nothing in this table has run on the board yet.
+
+| Requirement | State |
+|---|---|
+| Recording ends after 15 s while the finger stays down | Desktop-tested; not reached on the board |
+| Setup by phone, saved networks, forgetting them | Page, codes, and storage format desktop-tested; radio and flash only implemented |
+| Joins a saved network after a cold start | Implemented |
+| Secure connection with name, authority, and date check | Server side and date arithmetic desktop-tested; the device side only implemented |
+| Voice turn with the mock backend | Both ends desktop-tested separately against [PROTOCOL.md](PROTOCOL.md); together not yet |
+| Tap, time limit, late or damaged replies | Parsing and states desktop-tested; on the device only implemented |
+| Offline double tap | Worked before this change; must be checked again |
+| First touch during sleep only wakes | States desktop-tested; on the device only implemented |
+| Offline, connecting, and ready marks | Desktop-tested; not seen on the board |
+| Real speech, language model, cloud | Planned (M3 and later). The backend is a mock |
+
+Rollback: commit `414fac7`, the last version without a network.
+
 ## In progress
 
 - Voice repeat on the board: the 15 second limit is only tested on the desktop.
@@ -56,12 +76,15 @@ not the full product vision.
 ## Not implemented
 
 - Speech recognition, language model, and speech synthesis.
-- Rate limiting and device/client integration.
-- ESP32 battery support and Wi-Fi provisioning.
+- Quotas per device, and more than one device.
+- ESP32 battery support.
 - Cloud deployment and pricing validation.
 
 ## Validation and limits
 
+- A router that gives out a bad gateway address when it renews a lease can restart Tick.
+  Tick checks this only when it joins; the rest must be fixed in the network library.
+- Somebody in Tick's setup network can use up its 16 addresses. Opening setup again helps.
 - The desktop Rust code compiles and its tests pass on Windows.
 - Rust formatting and Clippy pass on the desktop.
 - Backend tests pass locally; backend behavior is deterministic mock behavior.

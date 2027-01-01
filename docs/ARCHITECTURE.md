@@ -18,8 +18,31 @@ main.rs (--terminal selects the retained terminal path)
        terminal path selected with --terminal
 
 backend/
-  FastAPI mock, independent from Rust and hardware
+  FastAPI mock, independent from the desktop program
+
+firmware/
+  first core:  main.rs   touch, picture, microphone, speaker, 60 times per second
+                 |  ^
+      Question   v  |  Answer            (net.rs: channels)
+  second core: net.rs    joins networks, checks the backend
+                 |- backend.rs   HTTPS, docs/PROTOCOL.md
+                 |- portal.rs    Tick's own network and the setup page
+                 `- store.rs     saved networks in flash
 ```
+
+## One voice turn
+
+1. The finger lets go. If nobody spoke, Tick goes back to idle and nothing is sent.
+2. `main.rs` puts the recording into a `Question` with a new turn number. The recording
+   *moves*: the first core has no access to that memory until it comes back.
+3. `backend.rs` sends it, checks every header of the reply, and writes the sound over the
+   recording.
+4. The memory comes back in an `Answer`, always, also after an error. `main.rs` plays it
+   only if it still waits for that turn number and the reply is not too old.
+5. A tap cancels: the state changes at once, the connection is closed, and whatever still
+   arrives is erased.
+
+A network problem shows the disconnected face. It never plays the recording.
 
 ## Rendering flow
 
@@ -57,15 +80,17 @@ copy. Nothing is allocated per frame.
 - `gesture.rs`: tap, double-tap, and hold detection for the firmware; built here only for tests.
 - `event.rs`, `state.rs`, `display.rs`: shared event enum, state transitions,
   and terminal display path.
+- `protocol.rs`: request and reply headers, and time servers; for the firmware, built
+  here only for tests.
+- `setup.rs`: saved networks, the setup page, and its requests; also only for the firmware.
 - `character.rs`, `expression.rs`, `eyes.rs`, `animation.rs`, `sprite.rs`: the
   previous clock theme. Nothing uses it; only its tests are built.
 - `backend/`: Python API with deterministic mock responses, bounded audio
-  handling, and optional production shared-secret authentication; no Rust HTTP
-  client is connected yet.
+  handling, and a device credential. The board uses version 2 over HTTPS.
 
 ## Boundaries
 
 The simulator currently communicates state and debug information in its
 window title and face. The backend is not part of the simulator's runtime dependency.
-Hardware drivers live in `firmware/`. Networking and cloud
-services must remain isolated from the desktop renderer and are not implemented.
+Hardware drivers and networking live in `firmware/`. The desktop program never uses the
+network. There are no cloud services.

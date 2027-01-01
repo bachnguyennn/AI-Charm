@@ -3,24 +3,28 @@
 Shows Tick's face on the Waveshare ESP32-S3-Touch-LCD-1.85 and logs
 over the built-in USB serial port. Tick looks at your finger while you touch the
 screen. Holding a finger still for half a second turns on the microphone, and
-Tick moves with your voice. Letting go turns it off, and Tick repeats what you
-said, with its mouth following the sound. A short tap stops it. After a minute
+Tick moves with your voice. Letting go turns it off and sends the recording to the
+backend, and Tick plays the reply with its mouth following the sound. A tap stops it. After a minute
 without a touch Tick gets sleepy, then sleeps with a darker screen until the next
-touch. A double tap shows the portfolio QR code for 20 seconds. There is no AI yet,
-and Wi-Fi and battery control are not configured.
+touch. A double tap shows the portfolio QR code for 20 seconds. There is no AI yet: the backend
+is a mock that answers with short melodies. Battery control is not configured.
 
 - `src/lcd.rs`: ST77916 display driver
 - `src/touch.rs`: CST816 touch driver
 - `src/mic.rs`: I2S microphone driver
 - `src/speaker.rs`: I2S speaker driver
+- `src/net.rs`: Wi-Fi and voice turns, on the second core
+- `src/backend.rs`: HTTPS client
+- `src/portal.rs`: Tick's own network and the setup page
+- `src/store.rs`: saved networks
 - `src/stack.rs`: stack use measurement
 - `src/expander.rs`: LCD and touch reset lines
 - `src/panel_init.rs`: Waveshare's register setup for this panel variant
 - `src/main.rs`: pins, startup, and frame loop
 
 The face, QR code, states, gestures, and audio measurements come from `../src/`,
-shared with the desktop simulator (`gesture.rs`, `audio.rs`, and `voice.rs` are used
-only here, but tested there). Those files must stay free of
+shared with the desktop simulator (`gesture.rs`, `audio.rs`, `voice.rs`, `protocol.rs`, and
+`setup.rs` are used only here, but tested there). Those files must stay free of
 `std`.
 
 This is a separate Cargo project. The desktop simulator in the repository root
@@ -41,14 +45,53 @@ cargo run --release
 exit. It writes the bootloader, partition table, and app, without erasing the
 whole flash.
 
+## Wi-Fi and the backend
+
+The build reads `../backend/.local/`, which `dev_setup.py` makes (see
+[../backend/README.md](../backend/README.md)). It holds the backend's name and port, the
+certificate authority, and the device credential, and is never in Git. The finished program
+contains the credential, so do not share it. Without that folder the build
+stops. With `--features echo` it is not needed: the radio stays off and Tick repeats what it
+hears.
+
+1. On the computer, from `../backend`, start the test server and leave it running. Allow it
+   in the Windows firewall for private networks only. It prints the computer's addresses:
+
+   ```powershell
+   uv run --no-project --with-requirements requirements.txt python serve_local.py
+   ```
+2. On Tick, double tap, then hold the code until a new one appears.
+3. Scan it with the phone's camera and join `BMO-setup`. If the phone says that there is no
+   internet, stay connected.
+4. Tick now shows a second code. Scan it to open the page. Enter the Wi-Fi network and the
+   computer's address, and save.
+
+Tick joins the network by itself from now on, up to four different ones. The computer must be
+in the same network. A tap closes setup. Holding the setup code for five seconds forgets all
+networks. A worried face means that the setup network did not start or the networks could
+not be erased.
+
+| Mark near the top | Meaning |
+|---|---|
+| Hollow ring | No network, or no backend |
+| Three dots | Connecting |
+| Dot | Ready |
+
+Only 2.4 GHz networks with WPA2 work; for an iPhone hotspot, turn on "Maximize
+Compatibility". Networks with a login page, like many at schools, do not work. Tick also needs
+a time server (UDP port 123) to check the certificate.
+
+The log shows times, signal strength, and free memory, but never network names, passwords,
+addresses, the credential, or sound.
+
 ## Audio log
 
 While Tick listens, the serial log shows four lines per second: RMS and peak
 (1.0 is full scale), dBFS, the noise floor, and the voice level from 0 to 1. The
 first hold after a restart starts with about 0.3 seconds of calibration. After a
 recording come its length, loudness, and gain, and after playback the real sample
-rate. Audio samples are never logged, saved, or sent. The recording stays in PSRAM
-until Tick has said it and is then erased.
+rate. Audio samples are never logged or saved. The recording stays in PSRAM
+until the reply has replaced it, and that is erased after it was played.
 
 ## Tuning the sound
 

@@ -168,7 +168,9 @@ Runtime is unknown. It needs a measurement of the current at the battery connect
 
 ## Not implemented or verified
 
-- No physical Wi-Fi, battery, charging, or power tests.
+- Wi-Fi is implemented but not measured: joining, range, current, heat, and its effect on
+  the frame rate and the sound.
+- No physical battery, charging, or power tests.
 - No physical comparison of the board with its schematic.
 - No claims about usable battery percentage or runtime.
 
