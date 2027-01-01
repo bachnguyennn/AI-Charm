@@ -159,10 +159,7 @@ impl Client {
                 while let Some(part) = reader.next(&mut arrived)? {
                     match part {
                         Part::Sound { samples, ends_sentence } => {
-                            tell(News::Sound(samples)).await;
-                            if ends_sentence {
-                                tell(News::SentenceEnd).await;
-                            }
+                            tell(News::Sound(samples, ends_sentence)).await;
                         }
                         Part::End => return Ok(()),
                     }

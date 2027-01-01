@@ -56,7 +56,7 @@ pub struct Reply {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TurnError {
-    /// There is no checked connection to the backend.
+    /// The backend is not ready. Once a turn has ended it means that there is no Wi-Fi.
     Offline,
     /// The connection failed or was not trusted.
     Connection,
@@ -69,6 +69,23 @@ pub enum TurnError {
     Refused(u16),
     /// The response does not follow the protocol.
     Invalid,
+}
+
+impl TurnError {
+    /// The cloud answers like this for a server that is switched off.
+    pub fn is_switched_off(self) -> bool {
+        matches!(self, Self::Refused(404 | 502 | 504))
+    }
+
+    /// The line below a large "NO".
+    pub fn missing(self) -> [u8; 12] {
+        *match self {
+            Self::Offline => b"WIFI        ",
+            Self::Connection => b"SERVER      ",
+            error if error.is_switched_off() => b"SERVER      ",
+            _ => b"ANSWER      ",
+        }
+    }
 }
 
 type Headers<'h, 'b> = &'h [httparse::Header<'b>];
@@ -461,6 +478,11 @@ mod tests {
         let read = |code: &str| read_reply(status(code).as_bytes(), ID);
         assert_eq!(read("401"), Err(TurnError::Unauthorized));
         assert_eq!(read("429"), Err(TurnError::Refused(429)));
+        let missing = |error: TurnError| error.missing().trim_ascii().to_vec();
+        assert_eq!(missing(read("502").unwrap_err()), b"SERVER");
+        assert_eq!(missing(read("503").unwrap_err()), b"ANSWER");
+        assert_eq!(missing(TurnError::Connection), b"SERVER");
+        assert_eq!(missing(TurnError::Offline), b"WIFI");
         assert_eq!(read("302"), Err(TurnError::Refused(302)));
         assert_eq!(
             read_health(status("503").as_bytes()),

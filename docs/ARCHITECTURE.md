@@ -41,12 +41,13 @@ firmware/
    end follow. If the connection failed meanwhile, everything is sent again once.
 4. `backend.rs` checks every header of the reply. Its sound follows in small pieces, and
    `main.rs` puts them in the place of the recording, but only if it still waits for that
-   turn number and the reply is not too old. `Playback` starts with the first whole sentence
-   and is silent when the next one is late.
+   turn number and the reply is not too old. `Playback` starts with half a second of a
+   sentence and is silent when more is late.
 5. A tap cancels: the state changes at once, the connection is closed, and whatever still
    arrives is thrown away.
 
-A network problem shows the disconnected face. It never plays the recording.
+A problem shows a worried face, and below it what is missing: `NO WIFI`, `NO SERVER`, or
+`NO ANSWER`. It never plays the recording.
 
 ## Rendering flow
 

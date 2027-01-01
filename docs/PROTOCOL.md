@@ -87,8 +87,8 @@ Every sentence of the answer comes as soon as it is spoken:
 | Body | For each sentence: the number of samples as 32 bit little endian, then the samples. At last the number 0. At most 240,000 samples in all |
 
 The headers come with the first sentence, so an error before that still has its status. After
-that an error ends the connection without the number 0. The device plays every sentence that
-is complete, then shows an error, and does not do the action.
+that an error ends the connection without the number 0. The device plays what it
+already started, then shows an error, and does not do the action.
 
 ## Turns
 
@@ -98,8 +98,8 @@ is complete, then shows an error, and does not do the action.
 - A tap, a time limit, or a lost connection ends the turn: the device closes the
   connection and throws away everything that arrives later.
 - The device drops a reply when the ID differs, a header is missing or unknown, the
-  sound is cut short, or the reply is too old. Nothing of such a reply is done, and only
-  whole sentences of version 3 that came before the cut are played.
+  sound is cut short, or the reply is too old. Nothing of such a reply is done. Sound of
+  version 3 that came before the cut can already be playing, and then an error follows.
 - The backend checks everything about a request, including its ID, before it would call
   a service that costs money or quota.
 

@@ -49,9 +49,8 @@ pub enum News {
     Asked,
     /// What the reply says about itself, and when it arrived.
     Reply(Reply, Instant),
-    Sound(Vec<i16, PIECE>),
-    /// Everything so far may be played.
-    SentenceEnd,
+    /// More of it, and whether a sentence ends here.
+    Sound(Vec<i16, PIECE>, bool),
     End(Result<(), TurnError>),
 }
 
@@ -85,6 +84,8 @@ pub static SCREENS: Signal<Raw, (u32, Screen)> = Signal::new();
 
 static MARK: AtomicU8 = AtomicU8::new(Mark::Offline as u8);
 static SERVER: Mutex<Raw, Cell<Option<Ipv4Addr>>> = Mutex::new(Cell::new(None));
+/// Why the last check failed.
+static PROBLEM: Mutex<Raw, Cell<TurnError>> = Mutex::new(Cell::new(TurnError::Connection));
 /// A turn failed, so the connection needs a new check.
 static DOUBT: Signal<Raw, ()> = Signal::new();
 
@@ -247,14 +248,23 @@ async fn answer(client: Option<Client>) {
         };
         if let Err(error) = result {
             info!("No reply: {error:?}");
-            if matches!(
+            let is_lost = matches!(
                 error,
                 TurnError::Connection | TurnError::TimedOut | TurnError::Unauthorized
-            ) {
+            );
+            if is_lost || error.is_switched_off() {
                 show(Mark::Connecting);
                 DOUBT.signal(());
             }
         }
+        // The person can do something about the one, but not about the other.
+        let has_wifi = client.is_some_and(|client| client.stack.is_link_up());
+        let result = result.map_err(|error| match error {
+            TurnError::Cancelled => error,
+            _ if !has_wifi => TurnError::Offline,
+            TurnError::Offline => PROBLEM.lock(Cell::get),
+            _ => error,
+        });
         tell(News::End(result)).await;
     }
 }
@@ -360,6 +370,8 @@ async fn stay_connected(
     let mut pause = RETRY;
     loop {
         show(Mark::Connecting);
+        // What went wrong in another network says nothing about this one.
+        PROBLEM.lock(|problem| problem.set(TurnError::Connection));
         if join_any(controller, client.stack, settings).await {
             let gone = controller.wait_for_disconnect_async();
             let Either::First(gone) = select(gone, stay_ready(client)).await;
@@ -489,6 +501,7 @@ async fn stay_ready(client: Client) -> core::convert::Infallible {
         match client.check(SERVER.lock(Cell::get)).await {
             Ok(()) => {
                 info!("The backend is ready");
+                PROBLEM.lock(|problem| problem.set(TurnError::Connection));
                 DOUBT.reset();
                 show(Mark::Ready);
                 // A question that comes now wakes the server itself.
@@ -498,6 +511,7 @@ async fn stay_ready(client: Client) -> core::convert::Infallible {
             }
             Err(error) => {
                 warn!("The backend is not ready: {error:?}");
+                PROBLEM.lock(|problem| problem.set(error));
                 // Whoever waited for this check knows now. Only a new question is a
                 // reason to check again at once.
                 WANTED.reset();

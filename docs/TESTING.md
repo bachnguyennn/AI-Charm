@@ -73,6 +73,8 @@ After every change to the firmware, check the log for 301 frames per 5 seconds
 | Start the timer, then ask a question | Tick answers, and the timer has gone on |
 | Let the timer end | Four notes and an excited face, whatever the page |
 | Hold without speaking | A confused face, not a smile |
+| Ask with the server off, then without Wi-Fi | `NO SERVER`, then `NO WIFI`, for three seconds each |
+| Ask for a long answer on a slow network | At most one pause in a sentence, and no clicks |
 
 To test the microphone and speaker without a network, use
 `--features echo`: Tick repeats the same words.

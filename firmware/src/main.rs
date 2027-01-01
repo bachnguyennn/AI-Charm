@@ -109,7 +109,7 @@ const QR_TIME: Time = Time::from_secs(20);
 const LISTEN_TIME: Time = Time::from_secs(16);
 /// Tick thinks for at least this long before it answers.
 const THINK_TIME: Time = Time::from_millis(600);
-const ERROR_TIME: Time = Time::from_secs(2);
+const ERROR_TIME: Time = Time::from_secs(3);
 /// Somebody who waited longer should know that it did not work.
 const RETRY_TIME: Time = Time::from_secs(5);
 /// Longer than the network takes to give up, also for a second try and for a server that
@@ -325,7 +325,8 @@ fn main() -> ! {
     let mut turn = 0u32;
     // Somebody still wants to hear this turn.
     let mut is_waiting = false;
-    let mut has_failed_reply = false;
+    // Why a reply that is still heard has no end.
+    let mut broken_by: Option<TurnError> = None;
     // Until then the sound of a reply must begin.
     let mut reply_ends = embassy_time::Instant::MIN;
     let mut action = Action::None;
@@ -359,6 +360,8 @@ fn main() -> ! {
     let mut was_sent_to_sleep = false;
     let mut pages = clock::Pages::new();
     let mut is_celebrating = false;
+    // What to show below a large "NO" while the worried face is there.
+    let mut missing = None;
 
     let animation_start = Instant::now();
     let mut report_start = animation_start;
@@ -480,7 +483,7 @@ fn main() -> ! {
             info!("The study time is over");
             (touched_at, state_started_at) = (now, now);
             (was_sent_to_sleep, mood) = (false, Expression::Excited);
-            (action, has_failed_reply) = (Action::None, false);
+            (action, broken_by) = (Action::None, None);
             recording.clear();
             for sample in chime() {
                 recording.push(&[sample]);
@@ -598,6 +601,7 @@ fn main() -> ! {
                             if state == CharmState::Thinking
                                 && embassy_time::Instant::now() >= reply_ends =>
                         {
+                            missing = Some(TurnError::TimedOut.missing());
                             Some(CharmEvent::AudioFailed)
                         }
                         Ok(()) if state == CharmState::Thinking => Some(finished(action)),
@@ -612,19 +616,23 @@ fn main() -> ! {
                             (may_retry, is_sent) = (false, false);
                             None
                         }
-                        Err(_) if state == CharmState::Speaking => {
-                            has_failed_reply = true;
+                        Err(error) if state == CharmState::Speaking => {
+                            broken_by = Some(error);
                             None
                         }
-                        Err(TurnError::Offline | TurnError::Connection) => {
-                            Some(CharmEvent::Offline)
+                        Err(error) => {
+                            missing = Some(error.missing());
+                            Some(match error {
+                                TurnError::Offline | TurnError::Connection => CharmEvent::Offline,
+                                _ => CharmEvent::AudioFailed,
+                            })
                         }
-                        Err(_) => Some(CharmEvent::AudioFailed),
                     }
                 }
                 News::Reply(reply, arrived) => {
                     // Its sound takes the place of the question.
                     recording.clear();
+                    playback = Playback::open();
                     if reply.is_mock {
                         info!("This is a test reply, not a real answer");
                     }
@@ -637,24 +645,19 @@ fn main() -> ! {
                     reply_ends = arrived + time;
                     None
                 }
-                News::Sound(samples) => {
+                News::Sound(samples, ends_sentence) => {
                     recording.push_reply(&samples);
-                    None
-                }
-                News::SentenceEnd => {
                     let (len, gain) = (recording.samples().len(), recording.reply_gain());
-                    if speaker.is_running() {
-                        playback.extend(len, gain);
+                    playback.extend(len, gain, ends_sentence);
+                    if speaker.is_running() || !playback.has_sound() {
                         None
                     } else if embassy_time::Instant::now() >= reply_ends {
+                        missing = Some(TurnError::TimedOut.missing());
                         Some(CharmEvent::AudioFailed)
+                    } else if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                        Some(CharmEvent::ResponseReceived)
                     } else {
-                        playback = Playback::open(len, gain);
-                        if speaker.start(|block| playback.fill(recording.samples(), block)) {
-                            Some(CharmEvent::ResponseReceived)
-                        } else {
-                            Some(CharmEvent::AudioFailed)
-                        }
+                        Some(CharmEvent::AudioFailed)
                     }
                 }
             };
@@ -681,7 +684,7 @@ fn main() -> ! {
                 // Already when somebody begins to speak, because connecting takes time.
                 // Again after that, if the first try failed meanwhile.
                 turn = turn.wrapping_add(1);
-                (action, has_failed_reply) = (Action::None, false);
+                (action, broken_by) = (Action::None, None);
                 (is_waiting, sent) = (true, 0);
                 net::QUESTIONS.signal(turn);
             }
@@ -754,11 +757,12 @@ fn main() -> ! {
                     (released_at.elapsed().as_micros().saturating_sub(time)) / 1000,
                     playback.paused() * 1000 / SAMPLE_RATE as usize
                 );
+                missing = broken_by.map(TurnError::missing);
                 let event = if has_failed {
                     error!("The sound had a gap or took too long");
                     CharmEvent::AudioFailed
-                } else if has_failed_reply {
-                    // The sentences before were whole, but this must not look finished.
+                } else if broken_by.is_some() {
+                    // This must not look finished.
                     CharmEvent::AudioFailed
                 } else {
                     finished(action)
@@ -780,6 +784,8 @@ fn main() -> ! {
         }
         if matches!(state, CharmState::Offline | CharmState::Error) {
             mood = Expression::Idle;
+        } else {
+            missing = None;
         }
         let is_setting_up = state == CharmState::SettingUp;
         if is_setting_up && !was_setting_up {
@@ -880,7 +886,12 @@ fn main() -> ! {
             }
             let face = animator.update(now, expression, input);
             let canvas = &mut Canvas::new(frame, WIDTH, HEIGHT);
-            let areas = match pages.screen(now, backend::now()) {
+            let problem = missing.map(|label| lettering::Screen {
+                time: *b" NO  ",
+                label,
+                bar: None,
+            });
+            let areas = match problem.or_else(|| pages.screen(now, backend::now())) {
                 Some(screen) => painter.draw_page(canvas, &face, &screen),
                 None => painter.draw(canvas, &face),
             };

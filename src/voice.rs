@@ -31,6 +31,10 @@ const TAIL: usize = 1_600; // 100 ms
 /// Fades in and out over this many samples, so that a cut makes no click.
 const FADE: usize = 320; // 20 ms
 
+/// A sentence starts when this much of it is there. At home the rest arrives three times
+/// faster than it is played.
+const START: usize = 8_000; // 500 ms
+
 /// The mouth follows this much sound at a time.
 const WINDOW: usize = 320; // 20 ms
 const MOUTH_CLOSED_DBFS: f32 = -40.0;
@@ -150,14 +154,22 @@ impl<'a> Recording<'a> {
 /// until the speaker can be switched off.
 pub struct Playback {
     len: usize,
+    /// Where the last whole sentence ends.
+    whole: usize,
     gain: f32,
     next: usize,
+    /// How far the sound is faded in, from 0 to `FADE`.
+    level: usize,
+    /// The last sound has begun to fade out.
+    is_short: bool,
     /// More sound can come. Until then there is silence.
     is_open: bool,
     /// Silent samples in the pauses so far, and how many of them before the last pause.
     paused: usize,
     paused_before: usize,
     /// Where the last pause began, counted with the silence of the earlier ones.
+    /// shortcut: only the last one, so with two pauses in a tenth of a second the mouth can
+    /// move in the first; keep a list if anybody sees it.
     pause_at: usize,
     voice: f32,
     round: f32,
@@ -168,8 +180,11 @@ impl Playback {
     pub fn new(len: usize, gain: f32) -> Self {
         Self {
             len,
+            whole: 0,
             gain,
             next: 0,
+            level: 0,
+            is_short: false,
             is_open: false,
             paused: 0,
             paused_before: 0,
@@ -179,19 +194,36 @@ impl Playback {
         }
     }
 
-    /// Plays the first `len` samples while the rest still arrives.
-    pub fn open(len: usize, gain: f32) -> Self {
+    /// Plays sound that still arrives.
+    pub fn open() -> Self {
         Self {
             is_open: true,
-            ..Self::new(len, gain)
+            ..Self::new(0, 1.0)
         }
     }
 
-    /// Another sentence is there, so now `len` samples can be played.
-    pub fn extend(&mut self, len: usize, gain: f32) {
-        if self.is_open {
-            (self.len, self.gain) = (len, gain);
+    /// Now `len` samples are there. After a gap inside a sentence the whole rest of it must
+    /// be there, so that a slow network cannot chop it into pieces.
+    pub fn extend(&mut self, len: usize, gain: f32, ends_sentence: bool) {
+        if !self.is_open {
+            return;
         }
+        let is_enough = if self.len == self.whole {
+            len - self.len >= START
+        } else {
+            !self.is_short
+        };
+        if is_enough || ends_sentence {
+            (self.len, self.gain, self.is_short) = (len, gain, false);
+        }
+        if ends_sentence {
+            self.whole = len;
+        }
+    }
+
+    /// Whether there is anything to start with.
+    pub fn has_sound(&self) -> bool {
+        self.len > 0
     }
 
     /// Nothing more will come.
@@ -205,8 +237,10 @@ impl Playback {
             *slot = match self.next.checked_sub(LEAD) {
                 Some(time) if time - self.paused < self.len => {
                     let at = time - self.paused;
-                    let end = if self.is_open { FADE } else { self.len - at };
-                    let fade = (at + 1).min(end).min(FADE) as f32 / FADE as f32;
+                    // Also softly into a gap and out of it.
+                    self.level = (self.level + 1).min(self.len - at).min(FADE);
+                    self.is_short = self.len - at < FADE;
+                    let fade = self.level as f32 / FADE as f32;
                     to_pcm(f32::from(samples[at]) / 32_768.0 * self.gain * fade)
                 }
                 Some(time) if self.is_open => {
@@ -591,17 +625,24 @@ mod tests {
         assert_eq!(memory, [0; 100]);
     }
 
+    /// Plays a whole sentence of `len` samples, and more can come.
+    fn open(len: usize) -> Playback {
+        let mut playback = Playback::open();
+        playback.extend(len, 1.0, true);
+        playback
+    }
+
     /// Plays one sentence, and another that arrives `late` samples after the first
     /// was over. Returns what left the speaker and the mouth for every block.
     fn play_late(late: usize) -> (Vec<i16>, Vec<f32>, Playback) {
         let sound = pcm(&sine(700.0, 0.5, 8_000));
-        let mut playback = Playback::open(4_000, 1.0);
+        let mut playback = open(4_000);
         let (mut played, mut mouths) = (Vec::new(), Vec::new());
         while played.len() < LEAD + 8_000 + late + TAIL {
             if played.len() >= LEAD + 4_000 + late {
-                playback.extend(8_000, 1.0);
+                playback.extend(8_000, 1.0, true);
                 playback.close();
-                playback.extend(1, 1.0); // too late
+                playback.extend(1, 1.0, true); // too late
             }
             assert!(!playback.is_over(played.len()));
             let mut block = [1; 100];
@@ -638,26 +679,134 @@ mod tests {
     #[test]
     fn the_mouth_follows_what_is_heard_and_not_what_is_in_the_buffer() {
         let sound = [1_000; 8_000];
-        let mut playback = Playback::open(4_000, 1.0);
+        let mut playback = open(4_000);
         playback.fill(&sound, &mut vec![0; LEAD + 5_000]);
         let heard = |playback: &Playback, time| playback.heard(LEAD + time);
         assert_eq!(heard(&playback, 3_000), 3_000);
         assert_eq!(heard(&playback, 4_500), 4_000);
-        playback.extend(8_000, 1.0);
+        playback.extend(8_000, 1.0, true);
         playback.fill(&sound, &mut [0; 1_500]);
         assert_eq!(heard(&playback, 3_990), 3_990);
         assert_eq!(heard(&playback, 4_990), 4_000);
         assert_eq!(heard(&playback, 5_500), 4_500);
     }
 
+    /// Plays two sentences that arrive with `rate` samples for every 100 that are played.
+    /// Returns what left the speaker, when it began, and the number of gaps.
+    fn play_arriving(rate: usize) -> (Vec<i16>, usize, usize) {
+        const ENDS: [usize; 2] = [40_000, 80_000];
+        let sound = pcm(&sine(300.0, 0.5, ENDS[1]));
+        let mut playback = Playback::open();
+        let (mut played, mut began, mut gaps) = (Vec::new(), None, 0);
+        for step in 1.. {
+            let (before, there) = ((step - 1) * rate, step * rate);
+            for end in ENDS
+                .into_iter()
+                .filter(|end| (before + 1..=there).contains(end))
+            {
+                playback.extend(end, 1.0, true);
+            }
+            if there < ENDS[1] {
+                playback.extend(there, 1.0, false);
+            } else {
+                playback.close();
+            }
+            if !playback.has_sound() {
+                continue;
+            }
+            began.get_or_insert(there);
+            let paused = playback.paused();
+            let mut block = [1; 100];
+            playback.fill(&sound, &mut block);
+            played.extend(block);
+            gaps += usize::from(paused == 0 && playback.paused() > 0);
+            if playback.is_over(played.len()) {
+                break;
+            }
+        }
+        // Everything was heard, and only the edges of gaps are softer.
+        assert_eq!(playback.total() - playback.paused(), LEAD + ENDS[1] + TAIL);
+        let jump = played.windows(2).map(|two| two[0].abs_diff(two[1])).max();
+        assert!(jump.unwrap() < 2_200, "a click of {jump:?}");
+        (played, began.unwrap(), gaps)
+    }
+
+    #[test]
+    fn a_reply_starts_early_and_a_fast_network_makes_no_gap() {
+        for rate in [110, 350, 2_000] {
+            let (played, began, gaps) = play_arriving(rate);
+            assert!((START..START + rate).contains(&began));
+            assert_eq!(gaps, 0);
+            assert!(played.len() <= LEAD + 80_000 + TAIL + 100);
+        }
+    }
+
+    #[test]
+    fn a_slow_network_waits_for_the_rest_instead_of_chopping_words() {
+        let sound = [1_000; 40_000];
+        let mut playback = Playback::open();
+        playback.extend(START - 1, 1.0, false);
+        assert!(!playback.has_sound());
+        playback.extend(START, 1.0, false);
+        playback.fill(&sound, &mut vec![0; LEAD + START + 500]);
+        assert_eq!(playback.paused(), 500);
+        // A little more, and even a lot more, is not the whole rest.
+        for len in [START + 512, START + 20_000] {
+            playback.extend(len, 1.0, false);
+            playback.fill(&sound, &mut [0; 100]);
+        }
+        assert_eq!(playback.paused(), 700);
+        playback.extend(30_000, 1.0, true);
+        // The next sentence begins early again, but not with one small piece.
+        playback.extend(30_512, 1.0, false);
+        assert_eq!(playback.len, 30_000);
+        playback.extend(30_000 + START, 1.0, false);
+        assert_eq!(playback.len, 30_000 + START);
+        playback.fill(&sound, &mut vec![0; 30_000 - START]);
+        assert_eq!(playback.paused(), 700);
+
+        let (.., began, _) = play_arriving(40);
+        assert!(began < START + 40);
+    }
+
+    #[test]
+    fn a_network_that_hardly_keeps_up_does_not_make_the_sound_tremble() {
+        let sound = [1_000; 40_000];
+        let mut playback = Playback::open();
+        playback.extend(8_192, 1.0, false);
+        playback.fill(&sound, &mut vec![0; LEAD + 8_160]);
+        // It fades out already, and a little more would only turn it up again for a moment.
+        playback.extend(8_704, 1.0, false);
+        assert_eq!(playback.len, 8_192);
+        playback.extend(20_000, 1.0, true);
+        playback.extend(20_000 + START, 1.0, false);
+        playback.fill(&sound, &mut vec![0; 10_000]);
+        // In time, every piece counts again.
+        playback.extend(20_512 + START, 1.0, false);
+        assert_eq!(playback.len, 20_512 + START);
+    }
+
+    #[test]
+    fn a_reply_that_is_cut_inside_a_sentence_ends_softly() {
+        let sound = [16_384; 20_000];
+        let mut playback = Playback::open();
+        playback.extend(10_000, 1.0, false);
+        playback.close();
+        let mut played = vec![1; LEAD + 10_000 + TAIL];
+        playback.fill(&sound, &mut played);
+        assert!(playback.is_over(played.len()));
+        assert!(played[LEAD + 10_000 - 1] < 100);
+        assert!(played[LEAD + 10_000..].iter().all(|sample| *sample == 0));
+    }
+
     #[test]
     fn a_tap_ends_a_reply_that_is_still_arriving() {
         let sound = [16_384; 8_000];
         for before in [LEAD + 1_000, LEAD + 4_500] {
-            let mut playback = Playback::open(4_000, 1.0);
+            let mut playback = open(4_000);
             playback.fill(&sound, &mut vec![0; before]);
             playback.cancel();
-            playback.extend(8_000, 1.0);
+            playback.extend(8_000, 1.0, true);
             let mut rest = vec![1; 4_000];
             playback.fill(&sound, &mut rest);
             assert!(rest[FADE..].iter().all(|sample| *sample == 0));

@@ -34,9 +34,10 @@ pub const EXPRESSIONS: [(Expression, &str); 13] = [
     (Expression::Disconnected, "disconnected"),
 ];
 
-const PAGES: [(&str, Screen); 3] = [
+const PAGES: [(&str, Expression, Screen); 4] = [
     (
         "clock",
+        Expression::Idle,
         Screen {
             time: *b"10:28",
             label: *b"WED SEP 30  ",
@@ -45,6 +46,7 @@ const PAGES: [(&str, Screen); 3] = [
     ),
     (
         "ready",
+        Expression::Idle,
         Screen {
             time: *b"25:00",
             label: *b"TAP TO START",
@@ -53,10 +55,20 @@ const PAGES: [(&str, Screen); 3] = [
     ),
     (
         "focus",
+        Expression::Idle,
         Screen {
             time: *b"17:36",
             label: *b"FOCUS       ",
             bar: Some(0.3),
+        },
+    ),
+    (
+        "no-server",
+        Expression::Disconnected,
+        Screen {
+            time: *b" NO  ",
+            label: *b"SERVER      ",
+            bar: None,
         },
     ),
 ];
@@ -160,11 +172,11 @@ pub fn export(folder: &Path) -> io::Result<()> {
         save_bmp(&folder.join(format!("{name}.bmp")), &shown)?;
     }
 
-    for (name, screen) in PAGES {
+    for (name, expression, screen) in PAGES {
         let mut frame = vec![0; SIZE * SIZE];
         let mut canvas = Canvas::new(&mut frame, SIZE, SIZE);
         let mut painter = Painter::new(&mut canvas);
-        painter.draw_page(&mut canvas, &face(Expression::Idle), &screen);
+        painter.draw_page(&mut canvas, &face(expression), &screen);
         show(&frame, &mut shown);
         save_bmp(&folder.join(format!("page-{name}.bmp")), &shown)?;
     }

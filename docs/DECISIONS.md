@@ -127,6 +127,9 @@ A staging server runs. Plan, limits, and measurements are in [DEPLOYMENT.md](DEP
   memory would save the copy but needs unsafe code, and the copy is small: 32 KB per second
   of sound.
 - A late sentence makes a silent pause. Stopping the speaker in between could click.
+- A sentence starts when half a second of it is there, because waiting for the whole one cost
+  1.1 to 1.9 seconds on the board. After a gap inside a sentence BMO waits for its end, so a
+  slow network makes one pause and not many.
 - Counters are taken from the store in blocks of 250 neurons. Asking the store before every step
   would make every answer slower. What is left of a block after a restart is lost, so
   the count can only be too high.
