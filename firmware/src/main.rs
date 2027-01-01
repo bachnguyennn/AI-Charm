@@ -71,7 +71,7 @@ use esp_hal::{
 };
 use event::CharmEvent;
 use face::Expression;
-use gesture::GestureDetector;
+use gesture::{CodeCloser, GestureDetector};
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use mic::Mic;
@@ -108,6 +108,8 @@ const ERROR_TIME: Time = Time::from_secs(2);
 /// Longer than the network takes to give up.
 const ANSWER_TIME: Time = Time::from_secs(35);
 const SETUP_TIME: Time = Time::from_secs(6 * 60);
+/// Holding the portfolio code this long opens setup.
+const SETUP_HOLD_TIME: Time = Time::from_secs(2);
 /// Holding the setup screen this long removes all saved Wi-Fi networks.
 const FORGET_TIME: Time = Time::from_secs(5);
 /// For the encryption, in the slow but large memory.
@@ -333,6 +335,8 @@ fn main() -> ! {
     let mut qr_storage = EMPTY_QR_STORAGE;
     let qr_code = encode_portfolio_qr(&mut qr_storage).unwrap();
     let mut gesture = GestureDetector::default();
+    let mut code_closer = CodeCloser::default();
+    let mut code_seen_at = Time::ZERO;
     let mut state_started_at = start;
     let mut touched_at = start;
     let mut is_asleep = false;
@@ -380,12 +384,24 @@ fn main() -> ! {
 
         let elapsed = now.saturating_sub(state_started_at);
         let is_wake_touch = is_asleep && position.is_some();
-        let touch_event = gesture.update(now, position).filter(|event| {
+        let mut touch_event = gesture.update(now, position);
+        let is_code = matches!(state, CharmState::ShowingQR | CharmState::SettingUp);
+        let is_closed = code_closer.update(is_code.then_some(elapsed), position.is_some());
+        if is_code {
+            code_seen_at = now;
             // Without a backend there is nothing to set up.
-            BACKEND.is_some()
-                || state != CharmState::ShowingQR
-                || *event != CharmEvent::ButtonPressed
-        });
+            let opens_setup = BACKEND.is_some()
+                && state == CharmState::ShowingQR
+                && gesture.held(now) >= SETUP_HOLD_TIME;
+            touch_event = if is_closed {
+                Some(CharmEvent::Tap)
+            } else {
+                opens_setup.then_some(CharmEvent::ButtonPressed)
+            };
+        } else if now.saturating_sub(code_seen_at) < CodeCloser::PAUSE {
+            // More quick taps to close a code must not open it again.
+            touch_event = touch_event.filter(|event| *event != CharmEvent::DoubleTap);
+        }
         if is_wake_touch {
             gesture.spend_touch();
         }
@@ -673,6 +689,8 @@ fn main() -> ! {
             }
         } else if is_showing_qr {
             if !was_showing_qr {
+                // A finger that was already down must not go on to open setup.
+                gesture.spend_touch();
                 brightness = BRIGHTNESS;
                 backlight.set_duty(brightness).unwrap();
                 let areas = painter.erase(&mut Canvas::new(frame, WIDTH, HEIGHT));

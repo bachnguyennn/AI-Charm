@@ -11,7 +11,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Latest verified result: `cargo test` passed 151 tests covering state transitions,
+Latest verified result: `cargo test` passed 153 tests covering state transitions,
 face geometry, smooth drawing and clipping, blinking, expression changes and their
 interruption, gaze limits, partial redraws, the pixel budget per frame, frame-rate
 independence, audio measurements, recording limits, playback gain, fades, and
@@ -58,9 +58,10 @@ After every change to the firmware, check the log for 301 frames per 5 seconds
 | Hold and speak for 20 s | Stops listening by itself after 15 s, finger still down |
 | Tap while Tick speaks | Stops within about a tenth of a second, no QR code |
 | Double tap | QR code for 20 s, no recording |
+| Touch, swipe, or tap fast while a code is shown | It closes and stays closed |
 | Several recordings, then the RESET button | Still works, joins the network by itself |
-| Double tap, then hold the code | A new code: the setup network. After the phone joined: the page |
-| Tap during setup | Closes it; the phone loses the network |
+| Double tap, then hold the code for 2 s | A new code: the setup network. After the phone joined: the page |
+| Touch during setup | Closes it; the phone loses the network |
 | Hold the setup code for 5 s | All saved networks are forgotten |
 | Tap while Tick thinks | Idle at once; no late sound |
 | Switch the server off, ask | Disconnected face, hollow ring; ready again within a minute of switching it on |

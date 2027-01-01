@@ -45,7 +45,7 @@ pub fn handle_event(state: &mut CharmState, event: CharmEvent) -> bool {
         (CharmState::Idle, CharmEvent::DoubleTap) => Some(CharmState::ShowingQR),
         // Setup needs two deliberate touches: a double tap, then holding the QR code.
         (CharmState::ShowingQR, CharmEvent::ButtonPressed) => Some(CharmState::SettingUp),
-        (CharmState::SettingUp, CharmEvent::Tap)
+        (CharmState::ShowingQR | CharmState::SettingUp, CharmEvent::Tap)
         | (
             CharmState::ShowingQR | CharmState::SettingUp | CharmState::Offline | CharmState::Error,
             CharmEvent::Timeout,
@@ -97,6 +97,14 @@ pub fn simulated_event(state: &CharmState, elapsed: Duration) -> Option<CharmEve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tap_closes_a_code() {
+        for mut state in [CharmState::ShowingQR, CharmState::SettingUp] {
+            assert!(handle_event(&mut state, CharmEvent::Tap));
+            assert_eq!(state, CharmState::Idle);
+        }
+    }
 
     #[test]
     fn a_failed_setup_shows_the_worried_face() {
@@ -206,7 +214,7 @@ mod tests {
             (CharmState::Idle, None),
             (CharmState::Listening, None),
             (CharmState::Thinking, Some(CharmState::Idle)),
-            (CharmState::ShowingQR, None),
+            (CharmState::ShowingQR, Some(CharmState::Idle)),
             (CharmState::SettingUp, Some(CharmState::Idle)),
         ] {
             assert_eq!(

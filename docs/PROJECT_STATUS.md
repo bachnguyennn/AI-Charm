@@ -20,7 +20,7 @@ not the full product vision.
 - Simulator supports mouse/keyboard input, gaze, state shortcuts, a debug
   title indicator, an expression preview via `cargo run -- --faces`, and
   terminal mode via `cargo run -- --terminal`.
-- Rust test suite: 151 passed.
+- Rust test suite: 153 passed.
 - Backend test suite: 71 passed.
 - ESP32-S3 firmware in `firmware/` runs on a real board; its USB serial output
   and restart after a USB-triggered reset were verified.

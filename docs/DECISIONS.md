@@ -67,10 +67,12 @@
   `--features echo` builds the old offline version.
 - If the touch sensor stops answering during a recording, the recording is thrown away.
   Nobody knows then whether the finger let go on purpose.
-- Setup needs somebody who holds the device: double tap, then hold the code. The network's
+- Setup needs somebody who holds the device: double tap, then hold the code for
+  two seconds. Any other touch closes a code when the finger lifts, because people swipe, hold,
+  and tap fast to get rid of it. The network's
   password and the page's address are random, new every time, and only on the screen. The
   page is not encrypted itself; the network's password protects it. It closes after five
-  minutes, a tap, 30 wrong requests, or success.
+  minutes, a touch, 30 wrong requests, or success.
 - **Saved Wi-Fi passwords and the device credential can be read from the flash by anybody
   who has the board and a USB cable.** Preventing that needs flash encryption, which burns
   eFuses and cannot be undone, so it is not used. After a loss: change the Wi-Fi password

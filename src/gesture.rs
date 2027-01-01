@@ -69,15 +69,62 @@ impl GestureDetector {
     }
 }
 
+/// Decides when a touch closes a code on the screen: when any finger lifts that came
+/// down on it. People also swipe, hold, or tap fast to get rid of a code.
+#[derive(Default)]
+pub struct CodeCloser {
+    was_touched: bool,
+    counts: bool,
+}
+
+impl CodeCloser {
+    /// The touches that opened the code, and fast ones right after them, do not close
+    /// it. After closing, no double tap counts for the same time.
+    pub const PAUSE: Duration = Duration::from_secs(1);
+
+    /// `shown` is how long the code is on the screen, or `None` without one. Call once
+    /// per frame.
+    pub fn update(&mut self, shown: Option<Duration>, is_touched: bool) -> bool {
+        let is_new = is_touched && !self.was_touched;
+        let is_lifted = !is_touched && self.was_touched;
+        self.was_touched = is_touched;
+        self.counts |= is_new;
+        // Also forgets a hold on the portfolio code that has just opened setup.
+        if shown.is_none_or(|shown| shown < Self::PAUSE) {
+            self.counts = false;
+        }
+        is_lifted && core::mem::take(&mut self.counts)
+    }
+}
+
 fn is_near(a: Position, b: Position, distance: i32) -> bool {
     (a.0 - b.0).abs() <= distance && (a.1 - b.1).abs() <= distance
 }
 
 #[cfg(test)]
 mod tests {
-    use super::GestureDetector;
+    use super::{CodeCloser, GestureDetector};
     use crate::event::CharmEvent::{self, ButtonPressed, ButtonReleased, DoubleTap, Tap};
     use std::time::Duration;
+
+    #[test]
+    fn any_later_touch_closes_a_code_when_it_lifts() {
+        let mut closer = CodeCloser::default();
+        let mut at = |shown: Option<u64>, is_touched| {
+            closer.update(shown.map(Duration::from_millis), is_touched)
+        };
+        // The double tap that opened it, and a third quick tap.
+        assert!(!at(None, true) && !at(Some(0), true) && !at(Some(50), false));
+        assert!(!at(Some(200), true) && !at(Some(300), false));
+        // A later touch, however long it is.
+        assert!(!at(Some(1_000), true) && !at(Some(3_000), true) && at(Some(3_010), false));
+        assert!(!at(None, false) && !at(None, true) && !at(None, false));
+        // The hold that opens setup begins on the other code and ends much later.
+        assert!(!at(Some(4_000), true) && !at(Some(6_000), true));
+        assert!(!at(Some(0), true) && !at(Some(5_000), false));
+        // The code goes away under the finger.
+        assert!(!at(Some(6_000), true) && !at(None, true) && !at(Some(0), false));
+    }
 
     /// Each step is a time in ms and the touched position, if any.
     fn events(steps: &[(u64, Option<(i32, i32)>)]) -> Vec<(u64, CharmEvent)> {

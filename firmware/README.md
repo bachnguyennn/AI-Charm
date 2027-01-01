@@ -60,16 +60,16 @@ hears.
    ```powershell
    uv run --no-project --with-requirements requirements.txt python serve_local.py
    ```
-2. On Tick, double tap, then hold the code until a new one appears.
+2. On Tick, double tap, then hold the code for two seconds, until a new one appears.
 3. Scan it with the phone's camera and join `BMO-setup`. If the phone says that there is no
    internet, stay connected.
 4. Tick now shows a second code. Scan it to open the page. Enter the Wi-Fi network and the
    computer's address, and save.
 
 Tick joins the network by itself from now on, up to four different ones. The computer must be
-in the same network. A tap closes setup. Holding the setup code for five seconds forgets all
-networks. A worried face means that the setup network did not start or the networks could
-not be erased.
+in the same network. Touching the screen and letting go closes any code. Holding the setup
+code for five seconds forgets all networks. A worried face means that the setup network did
+not start or the networks could not be erased.
 
 | Mark near the top | Meaning |
 |---|---|
