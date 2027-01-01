@@ -1,4 +1,4 @@
-# Device protocol, version 2
+# Device protocol, versions 2 and 3
 
 One voice turn is one HTTPS request. The backend and the firmware are both tested
 against this page. Version 1 (`/api/v1/`) stays as it is for the desktop and its tests.
@@ -7,10 +7,11 @@ against this page. Version 1 (`/api/v1/`) stays as it is for the desktop and its
 
 - TLS 1.2 or newer. The device trusts exactly one certificate authority, checks the
   server name, and never falls back to plain HTTP.
-- HTTP/1.1. The device sends `Connection: close`. Every response has a `Content-Length`.
+- HTTP/1.1. The device sends `Connection: close`. Every response has a `Content-Length`,
+  except a good one from version 3.
 - `X-Device-Secret` carries the device credential, 32 to 128 visible ASCII characters.
-  Version 2 always needs it, also in development. Without a configured secret every
-  version 2 request gets 401. It never appears in a URL or a log.
+  Versions 2 and 3 always need it, also in development. Without a configured secret each
+  of their requests gets 401. It never appears in a URL or a log.
 
 ## GET /health
 
@@ -19,7 +20,8 @@ Public. `{"status":"ok","mode":"mock"}`, or `"ai"` with real models, and nothing
 ## GET /api/v2/health
 
 The same body, but only with the right credential. The device looks only at the status. The device calls it after it joined
-a network. Only then it shows that it is ready.
+a network, or at the first recording if the server is in the cloud. Only then it shows that
+it is ready. 503 means that the server's free time is used up.
 
 ## POST /api/v2/voice
 
@@ -65,13 +67,31 @@ The backend may read the whole upload before it answers with an error.
 
 Errors have a small JSON body `{"detail": "..."}` that never repeats request data.
 
+## POST /api/v3/voice
+
+The same as version 2, except for the response. Every sentence comes as soon as it is
+spoken, so the device can begin before the answer is complete. The firmware uses this
+version. Version 2 stays for the firmware before it.
+
+| Part | Value |
+|---|---|
+| `Content-Type` | `application/vnd.bmo.sentences` |
+| `Transfer-Encoding` | `chunked`, without a `Content-Length` |
+| Other headers | As in version 2 |
+| Body | For each sentence: the number of samples as 32 bit little endian, then the samples. At last the number 0. At most 240,000 samples in all |
+
+The headers come with the first sentence, so an error before that still has its status. After
+that an error ends the connection without the number 0. The device plays every sentence that
+is complete, then shows an error, and does not do the action.
+
 ## Turns
 
 - The device has one turn at a time and never repeats a request by itself.
 - A tap, a time limit, or a lost connection ends the turn: the device closes the
   connection and throws away everything that arrives later.
 - The device drops a reply when the ID differs, a header is missing or unknown, the
-  sound is cut short, or the reply is too old. Nothing of such a reply is played or done.
+  sound is cut short, or the reply is too old. Nothing of such a reply is done, and only
+  whole sentences of version 3 that came before the cut are played.
 - The backend checks everything about a request, including its ID, before it would call
   a service that costs money or quota.
 

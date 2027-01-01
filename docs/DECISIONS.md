@@ -96,9 +96,31 @@
   imitate the performer of any character.
 - The language model only talks. Actions come from fixed rules, and only when the whole
   sentence is a command, so neither a wrong answer nor "I had a hard time" can do anything.
-- The last eight messages stay in memory for five minutes, so that "double that" works.
-  Nothing said is saved or logged, only how long every step took. Messages that the speech
+- The last eight messages are kept for 30 minutes, so that "double that" works, also after
+  a restart. They are only stored as encrypted text. On the home computer the key lies in
+  the same folder, so there it only protects a copied file. "Forget our talk" deletes them.
+  Sound is never stored, and nothing said is logged, only how long every step took. Messages that the speech
   library prints itself are thrown away, because some of them repeat the text.
+
+## Cloud server
+
+Prepared, not deployed. Plan, limits, and measurements are in [DEPLOYMENT.md](DEPLOYMENT.md).
+
+- Hearing, thinking, and speaking are three functions, and `app/providers.py` picks who does
+  each. A provider in the cloud can fall back to the local one, never the other way
+  round: a local failure must not send the voice to somebody else.
+- Sentences are streamed, words are not. The language model needs well under a second for its
+  two sentences, but the voice needs most of the time.
+- The reply is sent in pieces through a channel and copied by the first core. Sharing the
+  memory would save the copy but needs unsafe code, and the copy is small: 32 KB per second
+  of sound.
+- A late sentence makes a silent pause. Stopping the speaker in between could click.
+- Counters are taken from the store in blocks of 250 neurons. Asking the store before every step
+  would make every answer slower. What is left of a block after a restart is lost, so
+  the count can only be too high.
+- The server in the cloud is woken when the microphone starts, not by every touch: looking
+  at the QR code should not use free time. Failed checks stop after three.
+- Kokoro is not quantized. It would save memory but be slower.
 
 ## Desktop and tools
 

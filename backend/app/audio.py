@@ -62,8 +62,8 @@ def voice_in(data: bytes) -> bytes | None:
 
 
 @cache
-def melody_wav(action: str) -> bytes:
-    """Return a short tune for one allowlisted action."""
+def melody(action: str) -> bytes:
+    """Return the samples of a short tune for one allowlisted action."""
     samples = []
     for frequency in _MELODIES[action]:
         for i in range(_NOTE_SAMPLES):
@@ -72,15 +72,23 @@ def melody_wav(action: str) -> bytes:
             angle = 2 * math.pi * frequency * i / SAMPLE_RATE
             samples.append(round(_PEAK * fade * math.sin(angle)))
 
-    return _wav(struct.pack(f"<{len(samples)}h", *samples))
+    return struct.pack(f"<{len(samples)}h", *samples)
 
 
-def wav(samples) -> bytes:
+def pcm(samples) -> bytes:
     """Pack an array of samples from -1 to 1."""
-    return _wav((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+    return (samples.clip(-1, 1) * 32767).astype("<i2").tobytes()
 
 
-def _wav(sound: bytes) -> bytes:
+def sentence(sound: bytes) -> bytes:
+    """One part of a reply in version 3: the number of samples, and the samples.
+
+    Without samples it means the end.
+    """
+    return struct.pack("<I", len(sound) // 2) + sound
+
+
+def wav(sound: bytes) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as file:
         file.setnchannels(1)

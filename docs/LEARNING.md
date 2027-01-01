@@ -96,6 +96,17 @@ Traits, lifetimes, generics, and event queues
 will be introduced when those features are implemented. They are
 not prerequisites to understanding the current desktop renderer.
 
+## An enum that says what happened
+
+The network core tells the first core about a turn with one type, `News` in `net.rs`. A value
+is *either* `Memory` with the recording, *or* `Sound` with samples, *or* `End` with a result.
+Each case carries its own data, and `match` must handle all of them: add a case, and the
+compiler shows every place that forgot it. In many languages this would be one object with
+fields that are sometimes empty.
+
+Exercise: open `Part` in `src/protocol.rs`. Add a case `Pause(u32)`, run `cargo check`, and
+read which `match` the compiler complains about. Then take it out again.
+
 ## Test and exercise
 
 Run `cargo test` after a Rust change. Run the backend suite from `backend\`

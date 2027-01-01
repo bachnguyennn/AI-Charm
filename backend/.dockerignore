@@ -1,0 +1,7 @@
+# Only what is named here can get into an image. Above all not .local with its keys.
+*
+!app
+!SOURCES.txt
+!requirements.txt
+!requirements-ai.txt
+**/__pycache__

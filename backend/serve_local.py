@@ -11,6 +11,16 @@ import uvicorn
 DEFAULT_DIR = Path(__file__).parent / ".local"
 
 
+def talk_key(path: Path) -> str:
+    """The key for the stored talk. Deleting it makes the stored talk unreadable."""
+    from cryptography.fernet import Fernet
+
+    if not path.exists():
+        path.touch(mode=0o600)
+        path.write_bytes(Fernet.generate_key())
+    return path.read_text().strip()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR)
@@ -30,16 +40,23 @@ def main() -> None:
 
     companion = None
     if args.ai:
-        from app.ai import VOICES, Companion, Speech, ask_ollama
+        from app.ai import ask_ollama
+        from app.providers import companion_from, store_in
 
-        if args.voice not in VOICES:
-            parser.error(f"--voice must be one of {', '.join(VOICES)}")
-        speech = Speech(args.ai, VOICES[args.voice])
-        # Loads the language model, so the first question does not wait for it.
-        ask_ollama([{"role": "user", "content": "Say hi."}])
-        speech.say("Hi.")
-        companion = Companion(speech.hear, ask_ollama, speech.say)
-    print("Answers:", "real AI on this computer" if companion else "mock", flush=True)
+        settings = {
+            # The environment can choose other providers, see app/providers.py.
+            **os.environ,
+            "BMO_MODELS": str(args.ai),
+            "BMO_VOICE": args.voice,
+            "BMO_STATE": str(args.dir),
+            "BMO_TALK_KEY": talk_key(args.dir / "talk.key"),
+        }
+        companion = companion_from(settings, store_in(settings))
+        if "local" in settings.get("BMO_MIND", "local"):
+            # Loads the language model, so the first question does not wait for it.
+            ask_ollama([{"role": "user", "content": "Say hi."}])
+        companion.say("Hi.")
+    print("Answers:", "real AI" if companion else "mock", flush=True)
 
     config = uvicorn.Config(
         create_app(ai=companion),

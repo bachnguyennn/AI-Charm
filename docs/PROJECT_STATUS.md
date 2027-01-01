@@ -64,7 +64,10 @@ different things. Board results are from 2026-12-31, in one home network.
 | Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |
 | Real speech and language model | Hardware-tested with the owner's voice: nine questions, nine answers, no errors. The sound began 1.5 to 4.3 s after the finger left |
 | Voice | Chosen by the owner on the device |
-| Cloud, phone hotspot | Planned (M4) |
+| Exchangeable providers, quotas, talk that survives a restart | Desktop-tested, with a stand-in for Cloudflare and with the real local models (M4) |
+| Sentences are played as they arrive | Desktop-tested. The firmware builds but is not on the board (M4) |
+| Cloud server | Prepared, not deployed. Needs approval, see [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
+| Phone hotspot | Planned (M4) |
 
 Rollback: commit `414fac7`, the last version without a network.
 
@@ -77,10 +80,8 @@ Rollback: commit `414fac7`, the last version without a network.
 
 ## Not implemented
 
-- Speech recognition, language model, and speech synthesis.
 - Quotas per device, and more than one device.
 - ESP32 battery support.
-- Cloud deployment and pricing validation.
 
 ## Validation and limits
 

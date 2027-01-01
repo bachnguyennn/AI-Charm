@@ -35,12 +35,13 @@ firmware/
 1. The finger lets go. If nobody spoke, Tick goes back to idle and nothing is sent.
 2. `main.rs` puts the recording into a `Question` with a new turn number. The recording
    *moves*: the first core has no access to that memory until it comes back.
-3. `backend.rs` sends it, checks every header of the reply, and writes the sound over the
-   recording.
-4. The memory comes back in an `Answer`, always, also after an error. `main.rs` plays it
-   only if it still waits for that turn number and the reply is not too old.
+3. `backend.rs` sends it, and the memory comes back in an `Answer`, always, also after an
+   error. Then it checks every header of the reply.
+4. The sound follows in small pieces. `main.rs` puts them into that memory, but only if it
+   still waits for that turn number and the reply is not too old. `Playback` starts with the first
+   whole sentence and is silent when the next one is late.
 5. A tap cancels: the state changes at once, the connection is closed, and whatever still
-   arrives is erased.
+   arrives is thrown away.
 
 A network problem shows the disconnected face. It never plays the recording.
 

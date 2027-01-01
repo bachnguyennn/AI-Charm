@@ -6,7 +6,8 @@ import os
 import re
 import threading
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from itertools import cycle
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4
@@ -18,7 +19,7 @@ from starlette._utils import get_route_path
 from starlette.formparsers import MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from .audio import MAX_WAV_BYTES, melody_wav, voice_in
+from .audio import MAX_WAV_BYTES, melody, pcm, sentence, voice_in, wav
 from .intents import ACTION_ALLOWLIST, action_for_message, recognize_portfolio_intent
 
 if TYPE_CHECKING:
@@ -51,6 +52,9 @@ SLOW_SECONDS = 60
 BODY_TIMEOUT_SECONDS = 30
 # The device gives up after 30 seconds for the whole turn.
 AI_SECONDS = 25
+# A device that stops reading must not hold the only turn forever.
+REPLY_SECONDS = 30
+REMEMBER_SECONDS = 3
 
 
 class StrictModel(BaseModel):
@@ -175,7 +179,7 @@ class UploadLimitMiddleware:
 
 
 class DeviceAuthMiddleware:
-    """Require the device secret: version 1 in production, version 2 always."""
+    """Require the device secret: version 1 in production, later versions always."""
 
     def __init__(self, app, environment: str, device_secret: str | None) -> None:
         self.app = app
@@ -186,7 +190,7 @@ class DeviceAuthMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         # What the router matches, also if the app is served under a prefix.
         path = get_route_path(scope) if scope["type"] == "http" else ""
-        is_v2 = path.startswith("/api/v2/")
+        is_v2 = path.startswith(("/api/v2/", "/api/v3/"))
         if is_v2 or (
             self.environment == "production" and path.startswith("/api/v1/")
         ):
@@ -213,7 +217,7 @@ class DeviceAuthMiddleware:
 
 
 class DrainBeforeErrorMiddleware:
-    """Throw away the rest of a refused version 2 upload before the error is sent.
+    """Throw away the rest of a refused recording before the error is sent.
 
     Closing a connection while the device still sends makes it lose the status.
     """
@@ -222,7 +226,10 @@ class DrainBeforeErrorMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or get_route_path(scope) != "/api/v2/voice":
+        if scope["type"] != "http" or get_route_path(scope) not in {
+            "/api/v2/voice",
+            "/api/v3/voice",
+        }:
             await self.app(scope, receive, send)
             return
 
@@ -298,9 +305,18 @@ class _AiTurns:
         self.ai = ai
         self.work: asyncio.Future | None = None
 
-    async def run(self, request: Request, sound: bytes) -> "Turn":
-        deadline = asyncio.get_running_loop().time() + AI_SECONDS
+    @asynccontextmanager
+    async def turn(
+        self, request: Request, sound: bytes
+    ) -> AsyncIterator[Callable[[], Awaitable]]:
+        """Give a function that waits for the next part of the answer.
+
+        First comes the `Turn`, then the sound of every sentence, and None at the end.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + AI_SECONDS
         cancelled = threading.Event()
+        parts: asyncio.Queue = asyncio.Queue()
 
         async def watch() -> None:
             try:
@@ -316,8 +332,28 @@ class _AiTurns:
                 await asyncio.wait({work, left}, return_when=asyncio.FIRST_COMPLETED)
             # Lets a device that left at the same moment count as gone.
             await asyncio.sleep(0)
-            if left.done() or asyncio.get_running_loop().time() >= deadline:
+            if left.done() or loop.time() >= deadline:
                 raise HTTPException(status_code=503, detail="Service unavailable.")
+
+        def work() -> None:
+            end = None
+            try:
+                for part in self.ai.answer(sound, cancelled):
+                    loop.call_soon_threadsafe(parts.put_nowait, part)
+            except Exception as error:
+                end = error
+            loop.call_soon_threadsafe(parts.put_nowait, end)
+
+        async def next_part():
+            waiting = asyncio.ensure_future(parts.get())
+            try:
+                await unless_gone(waiting)
+            finally:
+                waiting.cancel()
+            part = waiting.result()
+            if isinstance(part, Exception):
+                raise HTTPException(status_code=503, detail="Service unavailable.")
+            return part
 
         try:
             # A step of a turn that was given up cannot be interrupted, so wait for it.
@@ -325,15 +361,9 @@ class _AiTurns:
             # shortcut: a model that hangs forever blocks all turns until a restart, use a
             # separate process before anybody else depends on this server.
             await unless_gone(self.work)
-            work = asyncio.ensure_future(asyncio.to_thread(self.ai.answer, sound, cancelled))
-            self.work = work
-            work.add_done_callback(self._forget)
-            await unless_gone(work)
-            if work.exception():
-                raise HTTPException(status_code=503, detail="Service unavailable.")
-            turn = work.result()
-            self.ai.remember(turn)
-            return turn
+            self.work = asyncio.ensure_future(asyncio.to_thread(work))
+            self.work.add_done_callback(self._forget)
+            yield next_part
         finally:
             cancelled.set()
             left.cancel()
@@ -366,6 +396,51 @@ class _TruncatedResponse(Response):
         )
 
 
+class _SentencesResponse(Response):
+    """Send every sentence as soon as it is there. Only a complete reply has an end.
+
+    `turn` holds what this turn needs, like the lock, until the reply is over.
+    """
+
+    media_type = "application/vnd.bmo.sentences"
+
+    def __init__(
+        self, turn: AsyncExitStack, first, next_part, finish, headers: dict[str, str]
+    ) -> None:
+        super().__init__(headers=headers)
+        del self.headers["content-length"]
+        self.turn, self.first = turn, first
+        self.next_part, self.finish = next_part, finish
+
+    async def __call__(self, scope, receive, send) -> None:
+        async with self.turn:
+            try:
+                await asyncio.wait_for(self._send_all(send), REPLY_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _send_all(self, send) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            }
+        )
+        part = self.first
+        try:
+            while part is not None:
+                body = {"body": sentence(part), "more_body": True}
+                await send({"type": "http.response.body", **body})
+                part = await self.next_part()
+        except HTTPException:
+            # The status is already sent. Without the end the device knows.
+            return
+        # Before the end, so that the next question never finds this turn running.
+        await self.finish()
+        await send({"type": "http.response.body", "body": sentence(b"")})
+
+
 def create_app(
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
     *,
@@ -374,6 +449,7 @@ def create_app(
     mock_sentences: Sequence[str] | None = None,
     mock_fault: str | None = None,
     ai: "Companion | None" = None,
+    is_open: Callable[[], bool] = lambda: True,
 ) -> FastAPI:
     if not 1 <= max_upload_bytes <= 25 * 1024 * 1024:
         raise ValueError("max_upload_bytes must be between 1 byte and 25 MiB")
@@ -409,7 +485,9 @@ def create_app(
     turn_lock = asyncio.Lock()
     recent_ids: deque[str] = deque(maxlen=256)
 
-    application = FastAPI(title="Tick Mock API", version="0.1.0")
+    # In public there is no list of what this server can do.
+    hidden = {"openapi_url": None} if app_environment == "production" else {}
+    application = FastAPI(title="Tick Mock API", version="0.1.0", **hidden)
     application.add_middleware(
         UploadLimitMiddleware,
         max_bytes=max_upload_bytes,
@@ -421,6 +499,10 @@ def create_app(
     )
     # Added last, so it is outermost and also covers the 401.
     application.add_middleware(DrainBeforeErrorMiddleware)
+
+    def refuse_if_closed() -> None:
+        if not is_open():
+            raise HTTPException(status_code=503, detail="No free time left.")
 
     @application.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -458,10 +540,13 @@ def create_app(
 
     @application.get("/api/v2/health", response_model=HealthResponse)
     async def health_v2() -> HealthResponse:
+        refuse_if_closed()
         return HealthResponse(mode=mode)
 
-    @application.post("/api/v2/voice")
-    async def voice_v2(request: Request) -> Response:
+    @asynccontextmanager
+    async def checked_turn(request: Request):
+        """Everything up to the answer. Gives the ID and the samples of the recording."""
+        refuse_if_closed()
         if request.headers.get("content-type", "").lower() != "audio/wav":
             raise HTTPException(status_code=415, detail="audio/wav is required.")
         content_length = request.headers.get("content-length")
@@ -504,24 +589,88 @@ def create_app(
             ):
                 raise HTTPException(status_code=503, detail="Service unavailable.")
 
-            if ai_turns:
-                turn = await ai_turns.run(request, voice)
-                action, emotion, sound = turn.action, turn.emotion, turn.sound
-            else:
-                action = action_for_message(next(sentences))
-                emotion = "happy" if action == "show_qr" else "neutral"
-                sound = melody_wav(action)
+            yield request_id, voice
+
+    @asynccontextmanager
+    async def answer(request: Request, sound: bytes):
+        """Give what the reply says about itself, its first sentence, a function for
+        the next ones, and one to call when everything is sent."""
+        if ai_turns:
+            async with ai_turns.turn(request, sound) as next_sound:
+
+                async def next_part() -> bytes | None:
+                    part = await next_sound()
+                    return None if part is None else pcm(part)
+
+                async def finish() -> None:
+                    try:
+                        work = asyncio.to_thread(ai.remember, turn)
+                        await asyncio.wait_for(work, REMEMBER_SECONDS)
+                    except asyncio.TimeoutError:
+                        pass  # the answer is good, and the work goes on by itself
+
+                turn = await next_sound()
+                # Waits, because an error can only be sent before the first sentence.
+                yield turn.action, turn.emotion, await next_part(), next_part, finish
+            return
+
+        action = action_for_message(next(sentences))
+        tune = melody(action)
+        # Two parts, to test the seam.
+        half = len(tune) // 4 * 2
+        parts = iter([tune[:half], tune[half:]])
+
+        async def next_half() -> bytes | None:
+            return next(parts, None)
+
+        async def nothing() -> None:
+            pass
+
+        emotion = "happy" if action == "show_qr" else "neutral"
+        yield action, emotion, next(parts), next_half, nothing
+
+    def about(request_id: str, action: str, emotion: str) -> dict[str, str]:
+        return {
+            "X-Request-ID": "wrong-id" if fault == "wrong_id" else request_id,
+            "X-Action": action,
+            "X-Emotion": emotion,
+            "X-Expires-In": "30",
+            "X-Reply-Source": mode,
+        }
+
+    @application.post("/api/v2/voice")
+    async def voice_v2(request: Request) -> Response:
+        """The whole reply as one file."""
+        async with checked_turn(request) as (request_id, voice):
+            async with answer(request, voice) as (action, emotion, part, more, finish):
+                sound = bytearray()
+                while part is not None:
+                    sound += part
+                    part = await more()
+                await finish()
             response_type = _TruncatedResponse if fault == "truncate" else Response
             return response_type(
-                sound,
+                wav(bytes(sound)),
                 media_type="audio/wav",
-                headers={
-                    "X-Request-ID": "wrong-id" if fault == "wrong_id" else request_id,
-                    "X-Action": action,
-                    "X-Emotion": emotion,
-                    "X-Expires-In": "30",
-                    "X-Reply-Source": mode,
-                },
+                headers=about(request_id, action, emotion),
+            )
+
+    @application.post("/api/v3/voice")
+    async def voice_v3(request: Request) -> Response:
+        """Every sentence as soon as it is ready."""
+        async with AsyncExitStack() as stack:
+            request_id, voice = await stack.enter_async_context(checked_turn(request))
+            action, emotion, first, more, finish = await stack.enter_async_context(
+                answer(request, voice)
+            )
+            if fault == "truncate":
+
+                async def more():
+                    raise HTTPException(status_code=503)
+
+            # From here on the response holds the lock.
+            return _SentencesResponse(
+                stack.pop_all(), first, more, finish, about(request_id, action, emotion)
             )
 
     return application

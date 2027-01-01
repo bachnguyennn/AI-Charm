@@ -18,7 +18,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from app import main
-from app.audio import MAX_WAV_BYTES, melody_wav
+from app.audio import MAX_WAV_BYTES, melody, wav
 from app.intents import ACTION_ALLOWLIST
 from app.main import create_app
 
@@ -428,10 +428,10 @@ def test_truncated_reply_breaks_off():
     with plain_server(mock_fault="truncate") as port:
         connection = start_turn(port, "turn")
         response = connection.getresponse()
-        assert response.headers["content-length"] == str(len(melody_wav("none")))
+        assert response.headers["content-length"] == str(len(wav(melody("none"))))
         with pytest.raises(http.client.IncompleteRead) as error:
             response.read()
-        assert len(error.value.partial) == len(melody_wav("none")) // 2
+        assert len(error.value.partial) == len(wav(melody("none"))) // 2
         connection.close()
 
 

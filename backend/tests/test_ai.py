@@ -23,7 +23,7 @@ from app.ai import (
     spoken_time,
     to_device_rate,
 )
-from app.audio import MAX_SAMPLES, is_voice_wav, voice_in, wav
+from app.audio import MAX_SAMPLES, is_voice_wav, pcm, voice_in
 from app.main import _AiTurns, create_app
 from tests.test_voice_v2 import SECRET, headers, make_wav
 
@@ -50,9 +50,20 @@ class Fake:
 
     def turn(self, heard=None):
         self.heard = self.heard if heard is None else heard
-        turn = self.companion.answer(bytes(320), threading.Event())
+        turn, *sounds = self.companion.answer(bytes(320), threading.Event())
         self.companion.remember(turn)
+        turn.samples = sum(map(len, sounds))
         return turn
+
+
+async def whole(turns, device):
+    """A turn as the server runs it, up to the last sentence."""
+    async with turns.turn(device, bytes(320)) as next_part:
+        turn = await next_part()
+        while await next_part() is not None:
+            pass
+    turns.ai.remember(turn)
+    return turn
 
 
 @pytest.mark.parametrize(
@@ -81,10 +92,13 @@ def test_answers_and_follow_up_until_the_talk_is_forgotten():
     fake = Fake()
     turn = fake.turn()
     assert (turn.action, turn.emotion) == ("none", "neutral")
-    assert is_voice_wav(turn.sound) and fake.said == ["Forty-two."]
+    assert turn.samples == 100 and fake.said == ["Forty-two."]
     fake.turn("Double that.")
     assert fake.asked[1] == ["What is 17 plus 25?", "Forty-two.", "Double that."]
     assert fake.companion.timer.interval == MEMORY_SECONDS
+    fake.companion.timer.function()  # too early, as if the timer before was late
+    assert len(fake.companion.talk) == 4
+    fake.companion.talk_ends = 0
     fake.companion.timer.function()
     assert fake.companion.talk == []
     fake.turn("Double that.")
@@ -99,13 +113,13 @@ def test_commands_and_silence_do_not_ask_the_model():
     assert fake.turn("Show my website").action == "show_qr"
     assert fake.turn("").action == "none"
     assert fake.said[-1] == NOT_HEARD
-    assert len(fake.turn("Stop.").sound) == 44
+    assert fake.turn("Stop.").samples == 0
     assert fake.asked == []
 
 
 def test_a_long_answer_ends_after_a_whole_sentence():
     fake = Fake(answer="One. Two. Three.", samples=MAX_SAMPLES // 2)
-    assert len(fake.turn().sound) == 44 + MAX_SAMPLES * 2
+    assert fake.turn().samples == MAX_SAMPLES
     assert fake.companion.talk[-1]["content"] == "One. Two."
     fake = Fake(samples=MAX_SAMPLES + 5)
     fake.turn()
@@ -128,7 +142,7 @@ def test_text_sound_and_time():
     expected = np.sin(2 * np.pi * 440 * np.arange(16_000) / 16_000)
     assert np.abs(to_device_rate(tone, 24_000) - expected).max() < 0.01
     # Louder than possible must not wrap around into noise.
-    assert wav(np.array([2.0, -2.0]))[44:] == b"\xff\x7f\x01\x80"
+    assert pcm(np.array([2.0, -2.0])) == b"\xff\x7f\x01\x80"
 
 
 def test_all_voices_are_equally_loud_and_never_too_loud():
@@ -166,14 +180,39 @@ def test_a_cancelled_turn_stops_and_is_forgotten():
 
     fake.companion.think = think
     with pytest.raises(AiError):
-        fake.companion.answer(bytes(320), cancelled)
+        list(fake.companion.answer(bytes(320), cancelled))
     assert fake.said == [] and fake.companion.talk == []
 
     fake, cancelled = Fake(), threading.Event()
     fake.companion.say = lambda text: cancelled.set() or np.zeros(1, np.float32)
     with pytest.raises(AiError):
-        fake.companion.answer(bytes(320), cancelled)
+        list(fake.companion.answer(bytes(320), cancelled))
     assert fake.companion.talk == []
+
+
+def test_a_cancelled_command_does_nothing():
+    fake, cancelled = Fake(), threading.Event()
+    fake.turn()
+    fake.companion.hear = lambda sound: cancelled.set() or "Forget our talk."
+    with pytest.raises(AiError):
+        list(fake.companion.answer(bytes(320), cancelled))
+    assert len(fake.companion.talk) == 2
+
+
+def test_a_talk_that_ends_during_an_answer_does_not_come_back():
+    fake = Fake()
+    fake.turn()
+
+    def think(messages):
+        fake.companion.talk_ends = 0
+        return "Eighty-four.", False
+
+    fake.companion.think = think
+    fake.turn("Double that.")
+    assert [message["content"] for message in fake.companion.talk] == [
+        "Double that.",
+        "Eighty-four.",
+    ]
 
 
 class Device:
@@ -202,12 +241,12 @@ def test_leaving_counts_and_the_next_turn_waits_for_the_old_one():
 
         fake.companion.think = think
         turns, first = _AiTurns(fake.companion), Device()
-        gone = asyncio.ensure_future(turns.run(first, bytes(320)))
+        gone = asyncio.ensure_future(whole(turns, first))
         await asyncio.sleep(0.1)
         first.left.set()
         with pytest.raises(HTTPException):
             await gone
-        following = asyncio.ensure_future(turns.run(Device(), bytes(320)))
+        following = asyncio.ensure_future(whole(turns, Device()))
         await asyncio.sleep(0.1)
         assert not following.done() and len(running) == 1
         assert fake.said == []
@@ -217,7 +256,7 @@ def test_leaving_counts_and_the_next_turn_waits_for_the_old_one():
         # Somebody who already left is not even listened to.
         fake.companion.hear = None
         with pytest.raises(HTTPException):
-            await turns.run(Device(has_left=True), bytes(320))
+            await whole(turns, Device(has_left=True))
         assert len(fake.companion.talk) == 2 and turns.work is None
 
     asyncio.run(check())
@@ -232,7 +271,7 @@ def test_only_the_sound_is_heard():
 
 def test_libraries_cannot_print_what_was_said():
     code = (
-        "import os, sys; from app.ai import silence_native_logs as f; f();"
+        "import os, sys; from app.ai import silence_native_logs as f; f(); f();"
         "os.write(2, b'secret'); print('kept', file=sys.stderr)"
     )
     done = subprocess.run(
@@ -261,3 +300,138 @@ def test_the_api_marks_real_answers():
 def test_faults_work_only_with_the_mock():
     with pytest.raises(RuntimeError):
         create_app(device_secret=SECRET, ai=Fake().companion, mock_fault="slow")
+
+
+def sentences_in(body):
+    """What the device hears, and whether the reply is complete."""
+    sizes, at = [], 0
+    while at < len(body):
+        size = struct.unpack_from("<I", body, at)[0]
+        at += 4 + size * 2
+        if size == 0:
+            return sizes, at == len(body)
+        sizes.append(size)
+    return sizes, False
+
+
+def test_every_sentence_is_sent_on_its_own():
+    fake = Fake(answer="Forty-two. That was easy!")
+    client = TestClient(create_app(device_secret=SECRET, ai=fake.companion))
+
+    def ask(number):
+        return client.post(
+            "/api/v3/voice", content=make_wav(), headers=headers(f"turn-{number}")
+        )
+
+    response = ask(1)
+    assert response.status_code == 200 and "content-length" not in response.headers
+    assert response.headers["content-type"] == "application/vnd.bmo.sentences"
+    assert response.headers["x-request-id"] == "turn-1"
+    assert sentences_in(response.content) == ([100, 100], True)
+    assert len(fake.companion.talk) == 2
+    fake.heard = "Stop."
+    assert sentences_in(ask(2).content) == ([], True)
+
+    # An error in the second sentence comes too late for a status: there is no end.
+    fake.heard = "What is 17 plus 25?"
+    good = fake.companion.say
+    fake.companion.say = lambda text: good(text) if text == "Forty-two." else None
+    assert sentences_in(ask(3).content) == ([100], False)
+    assert len(fake.companion.talk) == 2
+    fake.companion.say = lambda text: None
+    assert ask(4).status_code == 503
+    fake.companion.say = good
+    assert sentences_in(ask(5).content) == ([100, 100], True)
+
+
+def test_the_first_sentence_does_not_wait_for_the_second():
+    async def check():
+        fake, go = Fake(answer="One. Two."), threading.Event()
+        good = fake.companion.say
+
+        def say(text):
+            if text == "Two.":
+                go.wait(5)
+            return good(text)
+
+        fake.companion.say = say
+        async with _AiTurns(fake.companion).turn(Device(), bytes(320)) as next_part:
+            await next_part()
+            assert len(await next_part()) == 100 and not go.is_set()
+            go.set()
+            assert len(await next_part()) == 100 and await next_part() is None
+
+    asyncio.run(check())
+
+
+def test_a_device_that_stops_reading_does_not_block_the_next(monkeypatch):
+    monkeypatch.setattr("app.main.REPLY_SECONDS", 0.2)
+    app = create_app(device_secret=SECRET, ai=Fake().companion)
+    names = [(k.lower().encode(), v.encode()) for k, v in headers().items()]
+    body = make_wav()
+    names.append((b"content-length", str(len(body)).encode()))
+    scope = {"type": "http", "method": "POST", "path": "/api/v3/voice", "headers": names}
+    scope |= {"query_string": b"", "http_version": "1.1", "scheme": "http"}
+
+    async def check():
+        parts = [{"type": "http.request", "body": body}]
+
+        async def receive():
+            return parts.pop() if parts else await asyncio.Event().wait()
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                await asyncio.Event().wait()
+
+        await asyncio.wait_for(app(scope, receive, send), 3)
+
+    asyncio.run(check())
+    client = TestClient(app)
+    response = client.post("/api/v3/voice", content=body, headers=headers("turn-2"))
+    assert sentences_in(response.content) == ([100], True)
+
+
+def test_leaving_between_two_sentences_stops_the_second():
+    async def check():
+        fake, device = Fake(answer="One. Two. Three."), Device()
+        good = fake.companion.say
+
+        def say(text):
+            if text == "Two.":
+                time.sleep(0.2)
+            return good(text)
+
+        fake.companion.say = say
+        turns = _AiTurns(fake.companion)
+        with pytest.raises(HTTPException):
+            async with turns.turn(device, bytes(320)) as next_part:
+                await next_part()
+                await next_part()
+                device.left.set()
+                await next_part()
+        await turns.work
+        assert fake.said == ["One.", "Two."] and fake.companion.talk == []
+
+    asyncio.run(check())
+
+
+def test_a_closed_server_refuses_everything():
+    client = TestClient(
+        create_app(device_secret=SECRET, ai=Fake().companion, is_open=lambda: False)
+    )
+    assert client.get("/api/v2/health", headers=headers()).status_code == 503
+    for version in ("v2", "v3"):
+        response = client.post(f"/api/{version}/voice", content=make_wav(), headers=headers())
+        assert response.status_code == 503
+
+
+def test_the_mock_streams_too_and_can_break_off():
+    for fault, expected in (("", True), ("truncate", False)):
+        client = TestClient(create_app(device_secret=SECRET, mock_fault=fault))
+        response = client.post("/api/v3/voice", content=make_wav(), headers=headers())
+        sizes, is_complete = sentences_in(response.content)
+        assert is_complete is expected and len(sizes) == (2 if expected else 1)
+        assert response.headers["x-reply-source"] == "mock"
+    assert client.post("/api/v3/voice", content=make_wav()).status_code == 401
+    production = create_app(device_secret=SECRET, environment="production")
+    assert TestClient(production).get("/openapi.json").status_code == 404

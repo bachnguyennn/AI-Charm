@@ -1,4 +1,4 @@
-"""Real answers from models on this computer. Nothing said is stored or logged."""
+"""Real answers. Nothing said is logged, and sound is never stored."""
 
 import json
 import os
@@ -7,13 +7,15 @@ import sys
 import threading
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 
-from .audio import MAX_SAMPLES, SAMPLE_RATE, wav
+from .audio import MAX_SAMPLES, SAMPLE_RATE
+from .state import OutOfQuota, TalkBox, is_cancelled, stop_if_cancelled
 
 # Only this computer. Speech and answers must not go anywhere else.
 OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
@@ -22,6 +24,7 @@ LANGUAGE_SECONDS = 20
 # Follow-up questions work, but an old talk is forgotten.
 MEMORY_SECONDS = 300
 MEMORY_MESSAGES = 8
+LOOK_AGAIN_SECONDS = 60
 
 PERSONALITY = """You are BMO, your owner's pocket companion, a small device with a face, \
 a microphone and a speaker. Be friendly, curious and concise. Everything you write is \
@@ -36,6 +39,8 @@ nothing about the owner's mail, calendar or private life."""
 
 NOT_HEARD = "Sorry, I didn't catch that."
 TOO_LONG = "That answer is too long for me to say. Can you ask for a smaller part?"
+NOTHING_LEFT = "I have used up my thinking for today. Let's talk again tomorrow, Boss."
+FORGOTTEN = "Okay, I forgot our talk."
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,9 @@ _COMMANDS = {
     "dance": r"dance|do a dance|dance for me",
     "sleep": r"go to sleep|sleep",
     "return_idle": r"stop|cancel|never ?mind",
+    # Done here, so the device only hears about "none".
+    "forget": r"(forget|delete|erase) (this|that|it|everything|our (talk|conversation|chat)"
+    r"|this (talk|conversation|chat)|what (i|we) (just )?said)",
 }
 _NAME = r"(b ?m ?o|beemo|bemo|bimo|beamo)"
 _BEFORE = rf"((hey|hi|hello|ok|okay) )?({_NAME} )?((please|can you|could you|will you) )*"
@@ -74,11 +82,11 @@ class AiError(Exception):
     """A part failed. Never carries what was said."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class Turn:
     action: str
     emotion: str
-    sound: bytes
+    # The question and the answer, to remember. Only there after the last sentence.
     talk: list[dict] | None = None
 
 
@@ -145,6 +153,7 @@ def ask_ollama(messages: list[dict]) -> tuple[str, bool]:
     return answer["message"]["content"], answer.get("done_reason") == "length"
 
 
+@cache  # twice would silence Python too
 def silence_native_logs() -> None:
     """Hide what libraries print themselves: some failures repeat the whole text.
 
@@ -157,24 +166,40 @@ def silence_native_logs() -> None:
     os.close(nowhere)
 
 
-class Speech:
-    """Speech to text and text to speech, both on the processor."""
+class Ears:
+    """Speech to text with Parakeet, on the processor."""
 
-    def __init__(self, models: Path, voice: Voice) -> None:
+    def __init__(self, models: Path, threads: int = 4) -> None:
         silence_native_logs()
         import sherpa_onnx
 
-        ears, mouth = models / "parakeet", models / "kokoro"
-        self.voice = voice
-        self.ears = sherpa_onnx.OfflineRecognizer.from_transducer(
+        ears = models / "parakeet"
+        self.model = sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(ears / "encoder.int8.onnx"),
             decoder=str(ears / "decoder.int8.onnx"),
             joiner=str(ears / "joiner.int8.onnx"),
             tokens=str(ears / "tokens.txt"),
-            num_threads=4,
+            num_threads=threads,
             model_type="nemo_transducer",
         )
-        self.mouth = sherpa_onnx.OfflineTts(
+
+    def hear(self, samples: np.ndarray) -> str:
+        stream = self.model.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, samples)
+        self.model.decode_stream(stream)
+        return stream.result.text.strip()
+
+
+class Mouth:
+    """Text to speech with Kokoro, on the processor."""
+
+    def __init__(self, models: Path, voice: Voice, threads: int = 4) -> None:
+        silence_native_logs()
+        import sherpa_onnx
+
+        mouth = models / "kokoro"
+        self.voice = voice
+        self.model = sherpa_onnx.OfflineTts(
             sherpa_onnx.OfflineTtsConfig(
                 model=sherpa_onnx.OfflineTtsModelConfig(
                     kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
@@ -185,21 +210,15 @@ class Speech:
                         # Instead of a word list, which leaves out and logs other words.
                         lang="en-us",
                     ),
-                    num_threads=4,
+                    num_threads=threads,
                 )
             )
         )
 
-    def hear(self, samples: np.ndarray) -> str:
-        stream = self.ears.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, samples)
-        self.ears.decode_stream(stream)
-        return stream.result.text.strip()
-
     def say(self, text: str) -> np.ndarray:
         voice = self.voice
         # Spoken slower and then played faster: higher, but not hurried.
-        sound = self.mouth.generate(text, sid=voice.speaker, speed=1 / voice.pitch)
+        sound = self.model.generate(text, sid=voice.speaker, speed=1 / voice.pitch)
         if not len(sound.samples):
             raise ValueError("no sound")
         samples = np.array(sound.samples, np.float32)
@@ -207,40 +226,107 @@ class Speech:
 
 
 class Companion:
-    """One talk with one device. Keeps the last few sentences in memory only."""
+    """One talk with one device. Keeps the last few sentences for a short time.
+
+    `hear`, `think` and `say` can come from any provider, see `app/providers.py`.
+    """
 
     def __init__(
         self,
         hear: Callable[[np.ndarray], str],
         think: Callable[[list[dict]], tuple[str, bool]],
         say: Callable[[str], np.ndarray],
+        box: TalkBox | None = None,
     ) -> None:
-        self.hear, self.think, self.say = hear, think, say
+        self.hear, self.think, self.say, self.box = hear, think, say, box
         self.talk: list[dict] = []
+        # Unix times of the end of the talk, and of the last look into the box.
+        self.talk_ends, self.looked_at = 0.0, 0.0
         self.timer: threading.Timer | None = None
+        self.lock = threading.Lock()
+        if box:
+            # Also deletes an old talk, without waiting for the first question.
+            first_look = threading.Timer(0, self.recall)
+            first_look.daemon = True
+            first_look.start()
+
+    def recall(self) -> list[dict]:
+        """The talk so far, also from before a restart."""
+        with self.lock:
+            now = time.time()
+            if now >= self.talk_ends:
+                self.talk = []
+            # Another server, or this one before it was frozen, may know something newer.
+            if self.box and not 0 <= now - self.looked_at < LOOK_AGAIN_SECONDS:
+                self._look(now)
+            return self.talk
+
+    def _look(self, now: float) -> None:
+        """Read the stored talk, which also deletes it if it is old."""
+        again = None
+        try:
+            self.talk, self.talk_ends = self.box.load()
+        except Exception as error:
+            print(f"No stored talk: {type(error).__name__}", flush=True)
+            again = LOOK_AGAIN_SECONDS
+        self._looked(now, again)
+
+    def _looked(self, now: float, again: float | None = None) -> None:
+        self.looked_at = now
+        if self.timer:
+            self.timer.cancel()
+        wait = max(self.talk_ends - now, 0) if self.talk else again
+        if wait is not None:
+            self.timer = threading.Timer(wait, self._expire)
+            self.timer.daemon = True
+            self.timer.start()
 
     def remember(self, turn: Turn) -> None:
         """Only for a reply that is really sent, so a cancelled one is forgotten."""
         if turn.talk is None:
             return
-        if self.timer:
-            self.timer.cancel()
-        self.talk = turn.talk
-        self.timer = threading.Timer(MEMORY_SECONDS, self.forget)
-        self.timer.daemon = True
-        self.timer.start()
+        with self.lock:
+            now = time.time()
+            # The talk before can have ended while the answer was made.
+            before = self.talk if now < self.talk_ends else []
+            self.talk = [*before, *turn.talk][-MEMORY_MESSAGES:]
+            self.talk_ends = now + (self.box.seconds if self.box else MEMORY_SECONDS)
+            if self.box:
+                try:
+                    self.box.save(self.talk)
+                except Exception as error:
+                    print(f"The talk was not stored: {type(error).__name__}", flush=True)
+            self._looked(now)
+
+    def _expire(self) -> None:
+        with self.lock:
+            now = time.time()
+            # A new sentence can have come just before.
+            if now < self.talk_ends:
+                return
+            self.talk = []
+            if self.box:
+                self._look(now)
 
     def forget(self) -> None:
-        self.talk = []
+        with self.lock:
+            # To wait for the lock can take a while.
+            stop_if_cancelled()
+            self.talk, self.talk_ends = [], 0.0
+            if self.box:
+                self.box.clear()
 
-    def answer(self, sound: bytes, cancelled: threading.Event) -> Turn:
-        """Turn 16 bit samples into a reply. Stops between two steps when cancelled.
+    def answer(
+        self, sound: bytes, cancelled: threading.Event
+    ) -> Iterator[Turn | np.ndarray]:
+        """Turn 16 bit samples into what to do, and then the sound of each sentence.
 
-        One call at a time.
+        Stops between two steps when cancelled. One call at a time.
         """
         steps = {}
+        is_cancelled.set(cancelled.is_set)
         try:
-            return self._answer(sound, cancelled, steps)
+            yield from self._answer(sound, cancelled, steps)
         except AiError:
             raise
         except Exception as error:
@@ -250,58 +336,77 @@ class Companion:
         finally:
             print("AI turn:", ", ".join(f"{k} {v} ms" for k, v in steps.items()), flush=True)
 
-    def _answer(self, sound: bytes, cancelled: threading.Event, steps: dict) -> Turn:
+    def _answer(
+        self, sound: bytes, cancelled: threading.Event, steps: dict
+    ) -> Iterator[Turn | np.ndarray]:
         def step(name, work, *values):
             if cancelled.is_set():
                 raise AiError
             start = time.perf_counter()
             result = work(*values)
             steps[name] = round((time.perf_counter() - start) * 1000)
+            if cancelled.is_set():
+                raise AiError
             return result
 
         samples = np.frombuffer(sound, "<i2").astype(np.float32) / 32768
-        text = step("hear", self.hear, samples)
-        action, emotion, talk = command_in(text), "neutral", None
-        if not text:
-            sentences = [NOT_HEARD]
-        elif action == "show_qr":
-            sentences, emotion = ["Here is your website, Boss!"], "happy"
-        elif action == "tell_time":
-            sentences = [spoken_time(time.localtime())]
-        elif action == "dance":
-            sentences, emotion = ["I can't dance yet, but I am practicing."], "happy"
-        elif action == "sleep":
-            sentences = ["Good night, Boss."]
-        elif action == "return_idle":
-            sentences = []
-        else:
-            talk = self.talk
-            question = {"role": "user", "content": text}
-            system = {"role": "system", "content": PERSONALITY}
-            answer, is_cut = step("think", self.think, [system, *talk, question])
-            if not answer.strip():
-                raise AiError
-            sentences = sentences_of(answer, is_cut) or [TOO_LONG]
-        said, sound = self._speak(sentences, step)
+        turn, talk = Turn("none", "neutral"), None
+        try:
+            text = step("hear", self.hear, samples)
+            action = command_in(text)
+            if not text:
+                sentences = [NOT_HEARD]
+            elif action == "forget":
+                step("forget", self.forget)
+                sentences = [FORGOTTEN]
+            elif action == "show_qr":
+                sentences, turn.emotion = ["Here is your website, Boss!"], "happy"
+            elif action == "tell_time":
+                sentences = [spoken_time(time.localtime())]
+            elif action == "dance":
+                sentences = ["I can't dance yet, but I am practicing."]
+                turn.emotion = "happy"
+            elif action == "sleep":
+                sentences = ["Good night, Boss."]
+            elif action == "return_idle":
+                sentences = []
+            else:
+                talk = step("recall", self.recall)
+                question = {"role": "user", "content": text}
+                system = {"role": "system", "content": PERSONALITY}
+                answer, is_cut = step("think", self.think, [system, *talk, question])
+                if not answer.strip():
+                    raise AiError
+                sentences = sentences_of(answer, is_cut) or [TOO_LONG]
+            if action != "forget":
+                turn.action = action
+        except OutOfQuota:
+            print("AI turn: no free use left", flush=True)
+            sentences, talk, turn.emotion = [NOTHING_LEFT], None, "worried"
+        yield turn
+        said = []
+        for sentence, part in self._speak(sentences, step):
+            said.append(sentence)
+            yield part
         if cancelled.is_set():
             raise AiError
         if talk is not None:
             reply = {"role": "assistant", "content": " ".join(said)}
-            talk = [*talk, question, reply][-MEMORY_MESSAGES:]
-        return Turn(action, emotion, wav(sound), talk)
+            turn.talk = [question, reply]
 
-    def _speak(self, sentences: list[str], step: Callable) -> tuple[list[str], np.ndarray]:
-        """Say whole sentences as long as they fit, and tell which ones did."""
-        parts, size = [], 0
+    def _speak(
+        self, sentences: list[str], step: Callable
+    ) -> Iterator[tuple[str, np.ndarray]]:
+        """Say whole sentences as long as they fit."""
+        size = 0
         for number, sentence in enumerate(sentences, 1):
             part = step(f"say {number}", self.say, sentence)
-            if size + len(part) > MAX_SAMPLES:
-                break
-            parts.append(part)
             size += len(part)
-        if sentences and not parts:
-            part = step("say", self.say, TOO_LONG)
-            if len(part) > MAX_SAMPLES:
-                raise AiError
-            return [TOO_LONG], part
-        return sentences[: len(parts)], np.concatenate([np.zeros(0, np.float32), *parts])
+            if size > MAX_SAMPLES:
+                if number == 1:
+                    part = step("say", self.say, TOO_LONG)
+                    if len(part) > MAX_SAMPLES:
+                        raise AiError
+                    yield TOO_LONG, part
+                return
+            yield sentence, part

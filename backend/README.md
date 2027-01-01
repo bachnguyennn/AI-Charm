@@ -81,6 +81,18 @@ uv run --no-project --python 3.12 --with-requirements requirements.txt --with-re
 
 `--voice` takes another voice from `VOICES` in `app/ai.py`. Without `--ai` the backend is the mock.
 
+The last messages are kept for 30 minutes, also over a restart: encrypted in `.local\talk.bin`,
+with the key in `.local\talk.key`. Say "forget our talk" to delete them, or set
+`BMO_TALK_MINUTES=0` to keep them only in memory.
+
+## Other providers and the cloud
+
+Hearing, thinking, and speaking can be exchanged one by one with the settings in
+`app/providers.py`. Cloudflare needs an account, and each request is counted before it is
+sent. `app/cloud.py` is the server for a container; the plan and its approval sheet are in
+[docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md). To measure without an account there is
+a stand-in: `python -m tests.fake_cloudflare 8555 0.6 0.7`.
+
 ## Version 1
 
 The health endpoint is `GET /health`. The versioned endpoints are

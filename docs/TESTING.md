@@ -32,11 +32,10 @@ py -m pip install -r requirements.txt -r requirements-dev.txt
 py -m pytest -q
 ```
 
-Latest verified result: 71 tests passed, some of them over real HTTPS
+Latest verified result: 148 tests passed, some of them over real HTTPS
 with a wrong authority, a wrong name, and without encryption. Pytest reported a Starlette/httpx
-test-client deprecation warning. The backend is a mock; these tests do not
-validate actual transcription, AI responses, synthesis, or deployed-network
-security.
+test-client deprecation warning. Cloudflare and Azure are stand-ins on the same computer:
+the tests check the documented formats, not the real services, and no speech model runs.
 
 ## Not yet covered
 
@@ -65,7 +64,9 @@ After every change to the firmware, check the log for 301 frames per 5 seconds
 | Hold the setup code for 5 s | All saved networks are forgotten |
 | Tap while Tick thinks | Idle at once; no late sound |
 | Switch the server off, ask | Disconnected face, hollow ring; ready again within a minute of switching it on |
-| Server with `MOCK_FAULT` set to `slow`, `truncate`, `wrong_id`, `busy`, `down` | Never a sound; worried face |
+| Server with `MOCK_FAULT` set to `slow`, `wrong_id`, `busy`, `down` | Never a sound; worried face |
+| `MOCK_FAULT` set to `truncate` | The first half of the melody, then the worried face |
+| Ask for two sentences, tap during the first | Silent at once, and the second never comes |
 | Double tap without a network | The portfolio code |
 
 To test the microphone and speaker without a network, use
