@@ -1,7 +1,7 @@
 # Cloud server: plan and approval sheet
 
-Status on 2027-01-01: **the owner approved a staging server, and it runs in Azure with a small
-limit.** The owner talked to it with BMO on the home network. The phone's hotspot is not tested.
+Status on 2027-01-01: **the owner approved a staging server, and it runs in Azure with
+the full monthly limit.** It stopped itself when a first, small limit was used up. The owner talked to it with BMO on the home network. The phone's hotspot is not tested.
 
 ## Services
 

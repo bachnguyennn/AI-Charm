@@ -68,6 +68,11 @@ After every change to the firmware, check the log for 301 frames per 5 seconds
 | `MOCK_FAULT` set to `truncate` | The first half of the melody, then the worried face |
 | Ask for two sentences, tap during the first | Silent at once, and the second never comes |
 | Double tap without a network | The portfolio code |
+| Swipe left three times, then right | Clock, timer, face, timer; the time and the date are right |
+| On the timer: tap, tap, double tap | It runs, pauses, and goes back to 25:00 |
+| Start the timer, then ask a question | Tick answers, and the timer has gone on |
+| Let the timer end | Four notes and an excited face, whatever the page |
+| Hold without speaking | A confused face, not a smile |
 
 To test the microphone and speaker without a network, use
 `--features echo`: Tick repeats the same words.

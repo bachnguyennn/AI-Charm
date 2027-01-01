@@ -1,4 +1,6 @@
+use crate::clock::Pages;
 use crate::event::CharmEvent;
+use crate::face::Expression;
 use crate::geometry::is_inside_display;
 use crate::motion::{Animator, Input};
 use crate::painter::Painter;
@@ -8,7 +10,7 @@ use crate::state::{CharmState, expression, handle_event, simulated_event};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::f32::consts::TAU;
 use std::mem::discriminant;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WIDTH: usize = 360;
 const HEIGHT: usize = 360;
@@ -26,6 +28,8 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
     })?;
     let mut state = CharmState::Idle;
+    let mut pages = Pages::new();
+    let mut is_celebrating = false;
     let mut showed_qr = false;
     let mut debug_enabled = false;
     let mut space_was_down = false;
@@ -76,6 +80,23 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
         }
         mouse_was_down = mouse_is_down;
 
+        let now = start_time.elapsed();
+        // What a finger does on the board.
+        for (key, event) in [
+            (Key::Tab, CharmEvent::SwipeLeft),
+            (Key::T, CharmEvent::Tap),
+            (Key::Backspace, CharmEvent::DoubleTap),
+        ] {
+            if state == CharmState::Idle && window.is_key_pressed(key, KeyRepeat::No) {
+                pages.handle(event, now);
+                touched_at = now;
+            }
+        }
+        if state == CharmState::Idle && pages.is_over(now) {
+            println!("The study time is over.");
+            (state, is_celebrating) = (CharmState::Speaking, true);
+            (touched_at, state_started_at) = (now, now);
+        }
         if window.is_key_pressed(Key::Q, KeyRepeat::No) {
             transition(
                 &mut window,
@@ -148,16 +169,31 @@ pub fn run_simulator() -> Result<(), Box<dyn std::error::Error>> {
             }
         } else {
             let (voice, round) = made_up_voice(now);
-            let input = Input {
+            let mut input = Input {
                 voice,
                 round,
                 microphone: state == CharmState::Listening,
                 look: gaze,
             };
             let elapsed = now.saturating_sub(state_started_at);
-            let expression = expression(&state, elapsed, now.saturating_sub(touched_at));
+            let mut expression = expression(&state, elapsed, now.saturating_sub(touched_at));
+            is_celebrating &= state == CharmState::Speaking;
+            if is_celebrating {
+                expression = Expression::Excited;
+            }
+            if state != CharmState::Idle {
+                pages.show_face();
+            }
+            if pages.is_studying() {
+                (expression, input.look) = (Expression::Idle, Some((0.0, 1.0)));
+            }
+            let unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
             let face = animator.update(now, expression, input);
-            painter.draw(&mut Canvas::new(&mut frame, WIDTH, HEIGHT), &face);
+            let canvas = &mut Canvas::new(&mut frame, WIDTH, HEIGHT);
+            match pages.screen(now, Some(unix)) {
+                Some(screen) => painter.draw_page(canvas, &face, &screen),
+                None => painter.draw(canvas, &face),
+            };
         }
         showed_qr = is_showing_qr;
         show(&frame, &mut shown);

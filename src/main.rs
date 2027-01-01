@@ -1,11 +1,13 @@
 #[cfg(test)] // used by the firmware, tested here
 mod audio;
+mod clock;
 mod display;
 mod event;
 mod face;
 mod geometry;
 #[cfg(test)] // used by the firmware, tested here
 mod gesture;
+mod lettering;
 mod motion;
 mod painter;
 #[cfg(test)] // used by the firmware, tested here

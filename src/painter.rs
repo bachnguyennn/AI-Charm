@@ -2,6 +2,7 @@
 //! the work in a frame on the board.
 
 use crate::face::{BACKGROUND, FEATURE, Face, SLEEP_BACKGROUND, draw_parts};
+use crate::lettering::{self, Screen};
 use crate::raster::{Canvas, Rect};
 
 /// Width and height of the round screen.
@@ -11,7 +12,10 @@ const SIZE: i32 = 360;
 const MAX_ROWS: i32 = 40;
 
 /// The areas to send to the screen. Some can be empty.
-pub type Areas = [Rect; 7];
+pub type Areas = [Rect; 10];
+
+/// The size and the place of the face above the texts of a page.
+const SMALL: (f32, (f32, f32)) = (0.55, (81.0, -17.0));
 
 /// A small mark above the face for the connection. Its shape tells the state, not only
 /// its color.
@@ -62,6 +66,8 @@ pub struct Painter {
     /// Rows above this one have the sleep color.
     lid: i32,
     face: Option<Face>,
+    /// The texts below a small face.
+    screen: Option<Screen>,
 }
 
 impl Painter {
@@ -74,21 +80,57 @@ impl Painter {
             parts: [Rect::EMPTY; 6],
             lid: 0,
             face: None,
+            screen: None,
         }
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas, face: &Face) -> Areas {
+        if self.screen.is_some() {
+            // The next frame draws, because both together take too long.
+            return self.erase(canvas);
+        }
+        self.draw_face(canvas, face, (1.0, (0.0, 0.0)))
+    }
+
+    /// Draws the face small and without a mark, and `screen` below it. The sleep color
+    /// would cost too much here, so the background stays.
+    pub fn draw_page(&mut self, canvas: &mut Canvas, face: &Face, screen: &Screen) -> Areas {
+        if self.screen.is_none() && self.face.is_some() {
+            return self.erase(canvas);
+        }
+        let mark = core::mem::replace(&mut self.mark, Mark::Hidden);
+        let mut areas = self.draw_face(
+            canvas,
+            &Face {
+                night: 0.0,
+                ..*face
+            },
+            SMALL,
+        );
+        self.mark = mark;
+        let texts = lettering::draw(canvas, self.screen.as_ref(), screen);
+        areas[7..].copy_from_slice(&texts);
+        self.screen = Some(*screen);
+        areas
+    }
+
+    fn draw_face(
+        &mut self,
+        canvas: &mut Canvas,
+        face: &Face,
+        (scale, moved): (f32, (f32, f32)),
+    ) -> Areas {
         let target = ((face.night * SIZE as f32) as i32).clamp(0, SIZE);
         let lid = self.lid + (target - self.lid).clamp(-MAX_ROWS, MAX_ROWS);
         if lid == self.lid && self.face == Some(*face) && self.mark == self.drawn_mark {
-            return [Rect::EMPTY; 7];
+            return [Rect::EMPTY; 10];
         }
         let mut areas = self.clear(canvas, lid);
         self.face = Some(*face);
         self.drawn_mark = self.mark;
         // All parts, because clearing one can cut into its neighbor.
         let mark = draw_mark(canvas, self.mark, lid);
-        let [a, b, c, d, e] = draw_parts(canvas, face);
+        let [a, b, c, d, e] = draw_parts(&mut canvas.scaled(scale, moved), face);
         self.parts = [a, b, c, d, e, mark];
         for (area, part) in areas.iter_mut().zip(self.parts) {
             *area = area.union(part);
@@ -98,7 +140,10 @@ impl Painter {
 
     /// Leaves only the background, so that another picture can be shown.
     pub fn erase(&mut self, canvas: &mut Canvas) -> Areas {
-        let areas = self.clear(canvas, 0);
+        let mut areas = self.clear(canvas, 0);
+        if let Some(screen) = self.screen.take() {
+            areas[7..].copy_from_slice(&lettering::erase(canvas, &screen));
+        }
         self.parts = [Rect::EMPTY; 6];
         self.face = None;
         areas
@@ -115,7 +160,8 @@ impl Painter {
         let moved = rows(self.lid.min(lid), self.lid.max(lid));
         self.lid = lid;
         let [a, b, c, d, e, f] = self.parts;
-        let areas = [a, b, c, d, e, f, moved];
+        let none = Rect::EMPTY;
+        let areas = [a, b, c, d, e, f, moved, none, none, none];
         for area in areas {
             let above = Rect {
                 bottom: area.bottom.min(lid),
@@ -283,6 +329,68 @@ mod tests {
                 assert!(eye.y - eye.height / 2.0 > 60.0);
             }
         });
+    }
+
+    #[test]
+    fn pages_and_faces_replace_each_other_completely() {
+        let page = |time: &[u8; 5]| Screen {
+            time: *time,
+            label: *b"FRI JAN 1   ",
+            bar: Some(0.5),
+        };
+        let pages = [page(b" 9:59"), page(b"10:00")];
+        let mut pixels = blank();
+        let mut painter = Painter::new(&mut Canvas::new(&mut pixels, SIDE, SIDE));
+        painter.mark = Mark::Ready;
+        let mut screen = pixels.clone();
+        let (mut count, mut most) = (0, 0);
+        story(|face| {
+            // 60 frames of a page, 40 of the large face, and a code in between.
+            let shown = (count % 100 < 60).then(|| &pages[count / 30 % 2]);
+            let canvas = &mut Canvas::new(&mut pixels, SIDE, SIDE);
+            let areas = match shown {
+                Some(page) => painter.draw_page(canvas, face, page),
+                None => painter.draw(canvas, face),
+            };
+            for area in outgoing(&areas) {
+                for y in area.top as usize..area.bottom as usize {
+                    let row = y * SIDE + area.left as usize..y * SIDE + area.right as usize;
+                    screen[row.clone()].copy_from_slice(&pixels[row]);
+                }
+            }
+            assert!(screen == pixels, "frame {count} was not sent completely");
+            // The first frame after a change only erases.
+            if let (Some(page), Some(_)) = (shown, &painter.screen) {
+                let small = &painter.parts;
+                assert!(
+                    small
+                        .iter()
+                        .all(|part| part.is_empty()
+                            || (part.top > 12 && part.bottom < lettering::TOP)),
+                    "{small:?}"
+                );
+                let size = |a: Rect| (a.right - a.left) * (a.bottom - a.top);
+                if count % 30 > 0 && count % 100 > 1 && count % 130 > 0 {
+                    most = most.max(outgoing(&areas).map(size).sum());
+                }
+                if count % 7 == 0 {
+                    let mut fresh = blank();
+                    let mut canvas = Canvas::new(&mut fresh, SIDE, SIDE);
+                    let mut painter = Painter::new(&mut canvas);
+                    painter.draw_page(&mut canvas, face, page);
+                    assert!(fresh == pixels, "frame {count} has old pixels");
+                }
+            }
+            count += 1;
+            if count % 130 == 0 {
+                let canvas = &mut Canvas::new(&mut pixels, SIDE, SIDE);
+                painter.erase(canvas);
+                assert!(pixels.iter().all(|pixel| *pixel == BACKGROUND));
+                screen.fill(BACKGROUND);
+            }
+        });
+        // The usual frame of a page, without the one that changes the minute.
+        assert!(most <= 12_000, "{most}");
     }
 
     #[test]

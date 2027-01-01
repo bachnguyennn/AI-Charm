@@ -52,6 +52,8 @@ Simulator controls:
   **R** skips the thinking and **Enter** skips the speaking.
 - **Q** displays the configured portfolio QR code.
 - **Arrow keys** or mouse movement lead the eyes; **C** lets Tick look around freely.
+- **Tab** goes to the next page: face, clock, and study timer. On the timer, **T** starts
+  and pauses, and **Backspace** sets it back to 25 minutes.
 - **D** toggles the debug indicator in the window title.
 - The QR state automatically returns to Idle after five seconds.
 

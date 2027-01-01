@@ -75,13 +75,15 @@ copy. Nothing is allocated per frame.
 - `painter.rs`: remembers what is on the canvas, clears and redraws the moving
   parts, and returns the areas to send to the panel.
 - `raster.rs`: `Canvas::fill_between`, which fills between two curves.
+- `lettering.rs`: capital letters and digits made of round strokes, and the texts of a page.
+- `clock.rs`: the local time, the study timer, and which page is shown.
 - `studio.rs`: developer preview and picture export.
 - `qr.rs`: offline QR encoder, quiet-zone renderer, and portfolio URL setting.
 - `audio.rs`: loudness, noise floor, and voice level for the firmware; built here
   only for tests.
 - `voice.rs`: one recording in memory, its playback, and the mouth that follows it; for
   the firmware, built here only for tests.
-- `gesture.rs`: tap, double-tap, and hold detection for the firmware; built here only for tests.
+- `gesture.rs`: tap, double-tap, swipe, and hold detection for the firmware; built here only for tests.
 - `event.rs`, `state.rs`, `display.rs`: shared event enum, state transitions,
   and terminal display path.
 - `protocol.rs`: request and reply headers, and time servers; for the firmware, built

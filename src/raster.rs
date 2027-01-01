@@ -45,6 +45,9 @@ pub struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: usize,
     height: usize,
+    /// Shapes are this much larger, and then moved right and down.
+    scale: f32,
+    moved: (f32, f32),
 }
 
 impl Canvas<'_> {
@@ -55,6 +58,20 @@ impl Canvas<'_> {
             pixels,
             width: if height == 0 { 0 } else { width },
             height,
+            scale: 1.0,
+            moved: (0.0, 0.0),
+        }
+    }
+
+    /// The same pixels, but shapes appear in another size and place. `clear` and every
+    /// returned area stay in pixels.
+    pub fn scaled(&mut self, scale: f32, moved: (f32, f32)) -> Canvas<'_> {
+        Canvas {
+            pixels: self.pixels,
+            width: self.width,
+            height: self.height,
+            scale,
+            moved,
         }
     }
 
@@ -81,6 +98,14 @@ impl Canvas<'_> {
         span: impl Fn(f32) -> (f32, f32),
     ) -> Rect {
         let mut touched = Rect::EMPTY;
+        let (scale, (right_by, down_by)) = (self.scale, self.moved);
+        let (first, last, back) = (left, right, 1.0 / scale);
+        let span = |x: f32| {
+            // Rounding must not leave the shape.
+            let (top, bottom) = span(((x - right_by) * back).max(first).min(last));
+            (top * scale + down_by, bottom * scale + down_by)
+        };
+        let (left, right) = (left * scale + right_by, right * scale + right_by);
         let limit = self.width as f32;
         let (left, right) = (left.clamp(0.0, limit), right.clamp(0.0, limit));
         // Also false for NaN, which `clamp` keeps.
@@ -203,6 +228,17 @@ mod tests {
         let touched =
             Canvas::new(&mut pixels, SIZE, SIZE).fill_between(left, right, color, 1.0, span);
         (pixels, touched)
+    }
+
+    #[test]
+    fn a_scaled_shape_is_the_same_shape_elsewhere() {
+        let mut pixels = vec![PAPER; SIZE * SIZE];
+        let mut canvas = Canvas::new(&mut pixels, SIZE, SIZE);
+        let mut small = canvas.scaled(0.5, (10.0, 20.0));
+        let area = small.fill_between(20.0, 60.0, INK, 1.0, ellipse(40.0, 30.0, 20.0, 10.0));
+        let (expected, same) = draw(20.0, 40.0, INK, PAPER, ellipse(30.0, 35.0, 10.0, 5.0));
+        assert!(pixels == expected);
+        assert_eq!(area, same);
     }
 
     #[test]

@@ -6,6 +6,8 @@ extern crate alloc;
 // The renderer is shared with the desktop simulator.
 #[path = "../../src/audio.rs"]
 mod audio;
+#[path = "../../src/clock.rs"]
+mod clock;
 #[allow(dead_code)]
 #[path = "../../src/event.rs"]
 mod event;
@@ -14,6 +16,8 @@ mod event;
 mod face;
 #[path = "../../src/gesture.rs"]
 mod gesture;
+#[path = "../../src/lettering.rs"]
+mod lettering;
 #[path = "../../src/motion.rs"]
 mod motion;
 #[path = "../../src/painter.rs"]
@@ -86,7 +90,7 @@ use speaker::Speaker;
 use state::{CharmState, expression, handle_event};
 use tinyrlibc as _;
 use touch::Touch;
-use voice::{MAX_SAMPLES, Playback, Recording, SAMPLE_RATE, test_tone};
+use voice::{MAX_SAMPLES, Playback, Recording, SAMPLE_RATE, chime, test_tone};
 
 // App descriptor required by the ESP-IDF bootloader.
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -353,6 +357,8 @@ fn main() -> ! {
     let mut touched_at = start;
     let mut is_asleep = false;
     let mut was_sent_to_sleep = false;
+    let mut pages = clock::Pages::new();
+    let mut is_celebrating = false;
 
     let animation_start = Instant::now();
     let mut report_start = animation_start;
@@ -396,7 +402,11 @@ fn main() -> ! {
 
         let elapsed = now.saturating_sub(state_started_at);
         let is_wake_touch = is_asleep && position.is_some();
+        gesture.waits = state == CharmState::Idle && pages.is_timer();
         let mut touch_event = gesture.update(now, position);
+        if state == CharmState::Idle {
+            touch_event = touch_event.filter(|event| !pages.handle(*event, now));
+        }
         let is_code = matches!(state, CharmState::ShowingQR | CharmState::SettingUp);
         let is_closed = code_closer.update(is_code.then_some(elapsed), position.is_some());
         if is_code {
@@ -457,6 +467,30 @@ fn main() -> ! {
         {
             // A second quick tap must not open the QR code.
             gesture = GestureDetector::default();
+        }
+
+        if state == CharmState::Idle
+            && !speaker.is_running()
+            && !mic.is_running()
+            // A cancelled turn must end first, and a finger may be about to speak.
+            && !is_waiting
+            && position.is_none()
+            && pages.is_over(now)
+        {
+            info!("The study time is over");
+            (touched_at, state_started_at) = (now, now);
+            (was_sent_to_sleep, mood) = (false, Expression::Excited);
+            (action, has_failed_reply) = (Action::None, false);
+            recording.clear();
+            for sample in chime() {
+                recording.push(&[sample]);
+            }
+            playback = Playback::new(recording.samples().len(), 1.0);
+            released_at = Instant::now();
+            // Without the speaker the face still tells it.
+            if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                (state, is_celebrating) = (CharmState::Speaking, true);
+            }
         }
 
         // First take what the microphone heard while it was held.
@@ -639,6 +673,8 @@ fn main() -> ! {
             let is_silent = recording.is_silent(voice.room());
             if has_ended && is_silent {
                 info!("Nobody spoke");
+                // A smile would look as if Tick had understood something.
+                mood = Expression::Confused;
                 let event = CharmEvent::AudioFinished;
                 change(&mut state, &mut state_started_at, event, now);
             } else if (has_ended && !is_waiting) || (mic.is_running() && !was_listening) {
@@ -739,6 +775,12 @@ fn main() -> ! {
         }
         recording.wipe();
 
+        if state != CharmState::Idle {
+            pages.show_face();
+        }
+        if matches!(state, CharmState::Offline | CharmState::Error) {
+            mood = Expression::Idle;
+        }
         let is_setting_up = state == CharmState::SettingUp;
         if is_setting_up && !was_setting_up {
             // The touch that opened setup must not count as a long hold in it.
@@ -790,11 +832,12 @@ fn main() -> ! {
                 let code = draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
                 painter.covered(code);
                 animator.restart();
-                let [a, b, c, d, e, f, g] = areas;
-                send(&mut lcd, frame, &[a, b, c, d, e, f, g, code]);
+                let mut all = [code; 11];
+                all[..areas.len()].copy_from_slice(&areas);
+                send(&mut lcd, frame, &all);
             }
         } else {
-            let input = Input {
+            let mut input = Input {
                 voice: if state == CharmState::Speaking {
                     spoken
                 } else {
@@ -805,7 +848,7 @@ fn main() -> ! {
                 look: position.map(|(x, y)| (x as f32 / 180.0 - 1.0, y as f32 / 180.0 - 1.0)),
             };
             let elapsed = now.saturating_sub(state_started_at);
-            let expression = if was_sent_to_sleep && state == CharmState::Idle {
+            let mut expression = if was_sent_to_sleep && state == CharmState::Idle {
                 Expression::Sleeping
             } else {
                 match expression(&state, elapsed, now.saturating_sub(touched_at)) {
@@ -826,8 +869,21 @@ fn main() -> ! {
                 brightness = next;
                 backlight.set_duty(brightness).unwrap();
             }
+            is_celebrating &= state == CharmState::Speaking;
+            if is_celebrating {
+                expression = Expression::Excited;
+            }
+            if pages.is_studying() {
+                // Also in the dark, where the first touch only brings the light back.
+                expression = Expression::Idle;
+                input.look = input.look.or(Some((0.0, 1.0)));
+            }
             let face = animator.update(now, expression, input);
-            let areas = painter.draw(&mut Canvas::new(frame, WIDTH, HEIGHT), &face);
+            let canvas = &mut Canvas::new(frame, WIDTH, HEIGHT);
+            let areas = match pages.screen(now, backend::now()) {
+                Some(screen) => painter.draw_page(canvas, &face, &screen),
+                None => painter.draw(canvas, &face),
+            };
             send(&mut lcd, frame, &areas);
         }
 

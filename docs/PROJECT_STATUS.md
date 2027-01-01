@@ -66,9 +66,10 @@ different things. Board results are from 2026-12-31 and 2027-01-01, in one home 
 | Voice | Chosen by the owner on the device |
 | Exchangeable providers, quotas, talk that survives a restart | Desktop-tested, with a stand-in for Cloudflare and with the real local models (M4) |
 | Sentences are played as they arrive | Hardware-tested and confirmed by the owner (M4) |
-| The question is sent while somebody speaks | Hardware-tested and confirmed by the owner. Joining a lost network again faster is not seen yet (M4) |
+| The question is sent while somebody speaks | Hardware-tested and confirmed by the owner. A lost network is back after about 3 s (M4) |
 | Cloud server | The owner talked to the staging server with BMO at home: speech, memory, tap, and QR code work. See [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
 | Phone hotspot | Planned (M4) |
+| Clock and study timer | Desktop-tested. The firmware builds but is not on the board |
 
 Rollback: commit `414fac7`, the last version without a network.
 
@@ -90,8 +91,8 @@ Rollback: commit `414fac7`, the last version without a network.
   Tick checks this only when it joins; the rest must be fixed in the network library.
 - The screen blinked while BMO spoke, on the computer's USB port, and then no more. The
   cause is unknown: power, or the picture changing while the panel reads it.
-- BMO lost the home network several times while nobody used it. The firmware now logs
-  the reason code of the radio.
+- BMO lost the home network several times while nobody used it. The radio gives
+  only "unspecified" as the reason.
 - Somebody in Tick's setup network can use up its 16 addresses. Opening setup again helps.
 - The desktop Rust code compiles and its tests pass on Windows.
 - Rust formatting and Clippy pass on the desktop.

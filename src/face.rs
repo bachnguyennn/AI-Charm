@@ -68,7 +68,7 @@ pub const FEATURE: u32 = 0x173B37;
 const BLUSH: u32 = 0xEC8F88;
 const MOUTH: u32 = 0x713F48;
 const TONGUE: u32 = 0xF59D9E;
-const HIGHLIGHT: u32 = 0xD5F5D9;
+pub const HIGHLIGHT: u32 = 0xD5F5D9;
 
 const CENTER: f32 = 180.0;
 /// Thickness of the closed mouth.

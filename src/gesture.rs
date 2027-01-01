@@ -6,25 +6,36 @@ const MAX_GAP: Duration = Duration::from_millis(400);
 const MAX_TAP_DISTANCE: i32 = 60;
 const HOLD_TIME: Duration = Duration::from_millis(500);
 const MAX_HOLD_DISTANCE: i32 = 30;
+const SWIPE_DISTANCE: i32 = 80;
+const MAX_SWIPE_TIME: Duration = Duration::from_millis(600);
 
 type Position = (i32, i32);
 
 /// Turns touches into events: a short touch is a tap, two quick taps are also a
-/// double tap, and holding still is the talk button. Call `update` once per frame.
+/// double tap, moving quickly to the side is a swipe, and holding still is the talk
+/// button. Call `update` once per frame.
 #[derive(Default)]
 pub struct GestureDetector {
+    /// A double tap counts when its second finger lifts, so that this touch can still
+    /// become a swipe or a hold. Otherwise it counts at once.
+    pub waits: bool,
+    is_second: bool,
     pressed: Option<(Duration, Position)>,
     last_tap: Option<(Duration, Position)>,
     /// This touch moved or did something already, so it is no tap and no hold.
     spent: bool,
+    /// It can no longer become a swipe.
+    is_no_swipe: bool,
+    has_swiped: bool,
     holding: bool,
 }
 
 impl GestureDetector {
-    /// Until the finger lifts, this touch is no tap and no hold. It can still be the
-    /// first half of a double tap.
+    /// Until the finger lifts, this touch is no tap, no swipe, and no hold. It can still
+    /// be the first half of a double tap.
     pub fn spend_touch(&mut self) {
         self.spent = true;
+        self.is_no_swipe = true;
     }
 
     /// How long the finger holds the screen without moving, after `ButtonPressed`.
@@ -40,14 +51,30 @@ impl GestureDetector {
         match (self.pressed, position) {
             (None, Some(position)) => {
                 self.pressed = Some((now, position));
-                self.spent = self.last_tap.take().is_some_and(|(ended_at, last)| {
+                let is_second = self.last_tap.take().is_some_and(|(ended_at, last)| {
                     now.saturating_sub(ended_at) <= MAX_GAP
                         && is_near(position, last, MAX_TAP_DISTANCE)
                 });
+                self.is_second = is_second && self.waits;
+                self.spent = is_second && !self.waits;
+                self.is_no_swipe = self.spent;
                 self.spent.then_some(CharmEvent::DoubleTap)
             }
             (Some((started_at, start)), Some(position)) => {
-                self.spent |= !is_near(position, start, MAX_HOLD_DISTANCE);
+                let has_moved = !is_near(position, start, MAX_HOLD_DISTANCE);
+                self.spent |= has_moved;
+                // Where a second tap waits, a drag is not the first one.
+                self.has_swiped |= has_moved && self.waits;
+                let (right, down) = (position.0 - start.0, position.1 - start.1);
+                self.is_no_swipe |= self.holding || now.saturating_sub(started_at) > MAX_SWIPE_TIME;
+                if !self.is_no_swipe && right.abs() >= SWIPE_DISTANCE.max(2 * down.abs()) {
+                    (self.is_no_swipe, self.has_swiped) = (true, true);
+                    return Some(if right < 0 {
+                        CharmEvent::SwipeLeft
+                    } else {
+                        CharmEvent::SwipeRight
+                    });
+                }
                 if self.holding || self.spent || now.saturating_sub(started_at) < HOLD_TIME {
                     return None;
                 }
@@ -57,11 +84,19 @@ impl GestureDetector {
             (Some((started_at, start)), None) => {
                 self.pressed = None;
                 let is_short = now.saturating_sub(started_at) <= MAX_TAP_TIME;
-                self.last_tap = is_short.then_some((now, start));
+                // Two quick swipes are no double tap, and three taps are not two of them.
+                let has_swiped = core::mem::take(&mut self.has_swiped);
+                let is_second = core::mem::take(&mut self.is_second);
+                self.last_tap = (is_short && !has_swiped && !is_second).then_some((now, start));
+                let tap = if is_second {
+                    CharmEvent::DoubleTap
+                } else {
+                    CharmEvent::Tap
+                };
                 if core::mem::take(&mut self.holding) {
                     Some(CharmEvent::ButtonReleased)
                 } else {
-                    (is_short && !self.spent).then_some(CharmEvent::Tap)
+                    (is_short && !self.spent).then_some(tap)
                 }
             }
             (None, None) => None,
@@ -104,7 +139,9 @@ fn is_near(a: Position, b: Position, distance: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{CodeCloser, GestureDetector};
-    use crate::event::CharmEvent::{self, ButtonPressed, ButtonReleased, DoubleTap, Tap};
+    use crate::event::CharmEvent::{
+        self, ButtonPressed, ButtonReleased, DoubleTap, SwipeLeft, SwipeRight, Tap,
+    };
     use std::time::Duration;
 
     #[test]
@@ -162,6 +199,72 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_way_to_the_side_is_one_swipe() {
+        let at = |x, y| Some((x, y));
+        let steps = [
+            (0, A),
+            (50, at(140, 190)),
+            (90, at(100, 200)),
+            (120, at(20, 200)),
+            (150, None),
+        ];
+        assert_eq!(events(&steps), [(90, SwipeLeft)]);
+        // Two from the same place are no double tap.
+        let twice = [
+            (0, A),
+            (90, FAR),
+            (150, None),
+            (300, A),
+            (390, FAR),
+            (450, None),
+        ];
+        assert_eq!(events(&twice), [(90, SwipeRight), (390, SwipeRight)]);
+        // Too slow, too steep, too short, or after holding still.
+        assert!(events(&[(0, A), (601, FAR), (900, None)]).is_empty());
+        assert!(events(&[(0, A), (100, at(270, 240)), (400, None)]).is_empty());
+        assert!(events(&[(0, A), (100, at(250, 180)), (400, None)]).is_empty());
+        let held = [(0, A), (510, A), (550, FAR), (600, None)];
+        assert_eq!(events(&held), [(510, ButtonPressed), (600, ButtonReleased)]);
+        // The touch that wakes Tick does nothing else.
+        let mut detector = GestureDetector::default();
+        detector.update(Duration::ZERO, A);
+        detector.spend_touch();
+        assert_eq!(detector.update(Duration::from_millis(90), FAR), None);
+    }
+
+    #[test]
+    fn a_waiting_double_tap_can_still_become_something_else() {
+        let run = |steps: &[(u64, Option<(i32, i32)>)]| {
+            let mut detector = GestureDetector {
+                waits: true,
+                ..Default::default()
+            };
+            steps
+                .iter()
+                .filter_map(|(at, place)| detector.update(Duration::from_millis(*at), *place))
+                .collect::<Vec<_>>()
+        };
+        let tap = [(0, A), (100, None), (250, NEAR_A)];
+        let and = |rest: &[_]| run(&[&tap[..], rest].concat());
+        assert_eq!(and(&[(300, NEAR_A), (350, None)]), [Tap, DoubleTap]);
+        assert_eq!(and(&[(340, FAR), (400, None)]), [Tap, SwipeRight]);
+        assert_eq!(
+            and(&[(750, A), (900, None)]),
+            [Tap, ButtonPressed, ButtonReleased]
+        );
+        let drag = [
+            (0, A),
+            (100, Some((180, 220))),
+            (200, None),
+            (400, A),
+            (450, None),
+        ];
+        assert_eq!(run(&drag), [Tap]);
+        let third = [(350, None), (450, A), (500, None)];
+        assert_eq!(and(&third), [Tap, DoubleTap, Tap]);
+    }
+
+    #[test]
     fn holding_still_presses_once_and_releases_even_after_moving() {
         let steps = [(0, A), (499, NEAR_A), (500, A), (600, FAR), (900, None)];
         assert_eq!(
@@ -215,7 +318,16 @@ mod tests {
 
     #[test]
     fn dragging_is_not_a_hold_or_a_tap() {
-        assert!(events(&[(0, A), (100, FAR), (200, None)]).is_empty());
-        assert!(events(&[(0, A), (200, FAR), (400, A), (900, A), (950, None)]).is_empty());
+        assert!(events(&[(0, A), (100, Some((180, 300))), (200, None)]).is_empty());
+        assert!(
+            events(&[
+                (0, A),
+                (200, Some((180, 300))),
+                (400, A),
+                (900, A),
+                (950, None)
+            ])
+            .is_empty()
+        );
     }
 }

@@ -64,7 +64,8 @@ const TIME_SERVERS: [&str; 2] = ["time.cloudflare.com", "pool.ntp.org"];
 /// Unix time at the start of the board, or 0 if unknown. Good until 2106.
 static STARTED_AT: AtomicU32 = AtomicU32::new(0);
 
-fn now() -> Option<i64> {
+/// Seconds since 1970, if known.
+pub fn now() -> Option<i64> {
     let started = STARTED_AT.load(Relaxed);
     (started != 0).then(|| i64::from(started) + Instant::now().as_secs() as i64)
 }
@@ -253,7 +254,9 @@ impl Client {
 
     /// The board has no clock that runs while it is off. Without the time no
     /// certificate is accepted.
-    async fn ask_for_time(&self) -> Result<(), TurnError> {
+    /// shortcut: asked once after a start, so the clock can be off by some seconds after
+    /// days; ask again every day if that shows.
+    pub async fn ask_for_time(&self) -> Result<(), TurnError> {
         let (mut receive_meta, mut send_meta) =
             ([PacketMetadata::EMPTY; 2], [PacketMetadata::EMPTY; 2]);
         let (mut receive, mut send) = ([0; 128], [0; 128]);

@@ -312,9 +312,36 @@ pub fn test_tone() -> impl Iterator<Item = f32> {
     })
 }
 
+/// Four notes that go up, for the end of the timer.
+pub fn chime() -> impl Iterator<Item = f32> {
+    const NOTES: [u32; 4] = [523, 659, 784, 1047];
+    const LENGTH: u32 = SAMPLE_RATE / 5;
+    const AMPLITUDE: f32 = 0.2;
+    NOTES.into_iter().flat_map(|hertz| {
+        (0..LENGTH).map(move |at| {
+            let turn = (at * hertz % SAMPLE_RATE) as f32 / SAMPLE_RATE as f32 * 2.0 - 1.0;
+            // Almost a sine, but much faster.
+            let wave = 4.0 * turn * (1.0 - turn.abs());
+            // Without a click at both ends.
+            let fade = (at as f32 / 80.0).min(1.0) * (1.0 - at as f32 / LENGTH as f32);
+            AMPLITUDE * wave * fade
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chime_is_short_quiet_and_without_clicks() {
+        let sound: Vec<f32> = chime().collect();
+        assert_eq!(sound.len(), 12_800);
+        let loudest = sound.iter().fold(0.0, |most: f32, at| most.max(at.abs()));
+        assert!((0.15..=0.2).contains(&loudest));
+        let jump = sound.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        assert!(jump.fold(0.0, f32::max) < 0.2);
+    }
 
     const FRAME: f32 = 1.0 / 60.0;
 

@@ -12,6 +12,9 @@ pub enum CharmEvent {
     /// A short touch, when the finger lifts.
     Tap,
     DoubleTap,
+    /// A finger that moves quickly to the side.
+    SwipeLeft,
+    SwipeRight,
     /// The microphone or the speaker does not work.
     AudioFailed,
     /// There is no connection to the backend.

@@ -474,7 +474,15 @@ async fn stay_ready(client: Client) -> core::convert::Infallible {
         // A check wakes a server in the cloud, and its free time is limited. So it must
         // be for somebody, and a server that stays away is not asked for ever.
         if is_cloud && tries % CLOUD_TRIES == 0 {
-            wait_for_speaker().await;
+            // The clock needs the time even if nobody speaks. A check asks for it itself.
+            let clock = async {
+                while crate::backend::now().is_none() {
+                    let _ = client.ask_for_time().await;
+                    Timer::after(Duration::from_secs(30)).await;
+                }
+                core::future::pending::<()>().await;
+            };
+            select(wait_for_speaker(), clock).await;
         }
         tries += 1;
         show(Mark::Connecting);

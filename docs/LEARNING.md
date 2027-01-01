@@ -106,6 +106,27 @@ fields that are sometimes empty.
 Exercise: open `Part` in `src/protocol.rs`. Add a case `Pause(u32)`, run `cargo check`, and
 read which `match` the compiler complains about. Then take it out again.
 
+## One `match` for two things
+
+`Pages::handle` in `src/clock.rs` decides with a pair, the event and the page:
+
+```rust
+match (event, self.page) {
+    (CharmEvent::Tap, Timer) => self.timer.start_or_pause(now),
+    ...
+    _ => return false,
+}
+```
+
+Every line is one sentence: a tap on the timer starts or pauses it. Without the pair this
+would be an `if` inside another `if`. `_` takes everything else and says that the event was
+not for a page, so `main.rs` can use it for something different.
+
+**Exercise:** add a five-minute break. Give `Timer` a second length, and let
+`(CharmEvent::DoubleTap, Timer)` change between 25 and 5 minutes. First add a line to the test
+`the_timer_starts_pauses_resets_and_ends_once`, and watch it fail. Then try it in the
+simulator: `cargo run`, **Tab** twice, **Backspace**.
+
 ## Test and exercise
 
 Run `cargo test` after a Rust change. Run the backend suite from `backend\`

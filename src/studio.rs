@@ -2,6 +2,7 @@
 //! pictures and videos. Both draw with the same code as the board.
 
 use crate::face::{Expression, Face, face};
+use crate::lettering::Screen;
 use crate::motion::{Animator, Input};
 use crate::painter::Painter;
 use crate::raster::{Canvas, Rect};
@@ -31,6 +32,33 @@ pub const EXPRESSIONS: [(Expression, &str); 13] = [
     (Expression::Sleeping, "sleeping"),
     (Expression::Error, "error"),
     (Expression::Disconnected, "disconnected"),
+];
+
+const PAGES: [(&str, Screen); 3] = [
+    (
+        "clock",
+        Screen {
+            time: *b"10:28",
+            label: *b"WED SEP 30  ",
+            bar: None,
+        },
+    ),
+    (
+        "ready",
+        Screen {
+            time: *b"25:00",
+            label: *b"TAP TO START",
+            bar: Some(0.0),
+        },
+    ),
+    (
+        "focus",
+        Screen {
+            time: *b"17:36",
+            label: *b"FOCUS       ",
+            bar: Some(0.3),
+        },
+    ),
 ];
 
 /// The exported videos: what they show, and for how many seconds.
@@ -130,6 +158,15 @@ pub fn export(folder: &Path) -> io::Result<()> {
     for (expression, name) in EXPRESSIONS {
         show(&still(&face(expression)), &mut shown);
         save_bmp(&folder.join(format!("{name}.bmp")), &shown)?;
+    }
+
+    for (name, screen) in PAGES {
+        let mut frame = vec![0; SIZE * SIZE];
+        let mut canvas = Canvas::new(&mut frame, SIZE, SIZE);
+        let mut painter = Painter::new(&mut canvas);
+        painter.draw_page(&mut canvas, &face(Expression::Idle), &screen);
+        show(&frame, &mut shown);
+        save_bmp(&folder.join(format!("page-{name}.bmp")), &shown)?;
     }
 
     for (name, scenes) in VIDEOS {

@@ -6,8 +6,13 @@ screen. Holding a finger still for half a second turns on the microphone, and
 Tick moves with your voice. Letting go turns it off and sends the recording to the
 backend, and Tick plays the reply with its mouth following the sound. A tap stops it. After a minute
 without a touch Tick gets sleepy, then sleeps with a darker screen until the next
-touch. A double tap shows the portfolio QR code for 20 seconds. There is no AI yet: the backend
-is a mock that answers with short melodies. Battery control is not configured.
+touch. A double tap shows the portfolio QR code for 20 seconds. Battery control is not
+configured.
+
+A swipe to the side changes the page: the face, a clock, and a timer for 25 minutes of
+studying. On the timer, a tap starts and pauses, and a double tap sets it back. It goes on
+behind the other pages and while you talk. At the end Tick plays four notes and celebrates.
+The clock needs a network once after every start and only knows Eastern time.
 
 - `src/lcd.rs`: ST77916 display driver
 - `src/touch.rs`: CST816 touch driver

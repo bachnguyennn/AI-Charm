@@ -20,6 +20,14 @@
 - A second light in Tick's eyes means that the microphone is on. It follows the
   microphone at once, without the easing of an expression change.
 
+- A page shows the same face at 55% of its size, drawn with the same code through a scaled
+  canvas. Its letters are round strokes like the mouth, not a font from a library.
+- Only the digits that change are drawn, and the area around them is sent. A second costs less
+  than the large face, but several new digits at once or another page cost one longer frame,
+  and two when the sleep color is still on the screen.
+- The clock has one fixed time zone with its daylight saving rule. The board has a chip that
+  could keep the time without power, but that needs a battery.
+
 ## Backend
 
 - Use a standalone FastAPI mock with no API keys or provider calls for offline
