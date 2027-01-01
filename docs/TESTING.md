@@ -32,7 +32,7 @@ py -m pip install -r requirements.txt -r requirements-dev.txt
 py -m pytest -q
 ```
 
-Latest verified result: 148 tests passed, some of them over real HTTPS
+Latest verified result: 151 tests passed, some of them over real HTTPS
 with a wrong authority, a wrong name, and without encryption. Pytest reported a Starlette/httpx
 test-client deprecation warning. Cloudflare and Azure are stand-ins on the same computer:
 the tests check the documented formats, not the real services, and no speech model runs.

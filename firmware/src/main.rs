@@ -72,13 +72,14 @@ use esp_hal::{
 use event::CharmEvent;
 use face::Expression;
 use gesture::{CodeCloser, GestureDetector};
+use heapless::Vec;
 use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use mic::Mic;
 use motion::{Animator, Input};
-use net::{Answer, Command, News, Question, Screen};
+use net::{Answer, Command, News, Screen};
 use painter::{Painter, outgoing};
-use protocol::{Action, TurnError};
+use protocol::{Action, PIECE, TurnError};
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr, encode_qr};
 use raster::{Canvas, Rect};
 use speaker::Speaker;
@@ -105,8 +106,11 @@ const LISTEN_TIME: Time = Time::from_secs(16);
 /// Tick thinks for at least this long before it answers.
 const THINK_TIME: Time = Time::from_millis(600);
 const ERROR_TIME: Time = Time::from_secs(2);
-/// Longer than the network takes to give up, also for a server that must wake up.
-const ANSWER_TIME: Time = Time::from_secs(125);
+/// Somebody who waited longer should know that it did not work.
+const RETRY_TIME: Time = Time::from_secs(5);
+/// Longer than the network takes to give up, also for a second try and for a server that
+/// must wake up.
+const ANSWER_TIME: Time = Time::from_secs(145);
 const SETUP_TIME: Time = Time::from_secs(6 * 60);
 /// After a code is closed, no double tap counts for this time.
 const REOPEN_TIME: Time = Time::from_secs(1);
@@ -310,9 +314,10 @@ fn main() -> ! {
         dma_tx_stream_buffer!(speaker::BUFFER_BYTES, speaker::CHUNK_BYTES),
     );
     let mut recording = Recording::new(voice_memory);
-    // From the question to the end of its turn in the network. At first `recording` is
-    // empty then and has no memory, and later it fills with the reply.
-    let mut is_away = false;
+    // Samples of the recording that the network has, and if it also knows the end.
+    let (mut sent, mut is_sent) = (0, false);
+    // The backend cannot know the whole question yet, and this is the first try.
+    let mut may_retry = false;
     let mut turn = 0u32;
     // Somebody still wants to hear this turn.
     let mut is_waiting = false;
@@ -427,9 +432,7 @@ fn main() -> ! {
             }
             CharmState::SettingUp if elapsed >= SETUP_TIME => Some(CharmEvent::Timeout),
             CharmState::Thinking if elapsed >= ANSWER_TIME => Some(CharmEvent::AudioFailed),
-            CharmState::Listening
-                if (recording.is_full() && !is_away) || elapsed >= LISTEN_TIME =>
-            {
+            CharmState::Listening if recording.is_full() || elapsed >= LISTEN_TIME => {
                 Some(CharmEvent::Timeout)
             }
             _ => None,
@@ -478,10 +481,10 @@ fn main() -> ! {
         let should_listen = state == CharmState::Listening
             && position.is_some()
             && (is_touch_certain || mic.is_running())
-            && !speaker.is_running()
-            && !is_away;
+            && !speaker.is_running();
         if should_listen && !mic.is_running() {
             recording.clear();
+            (is_sent, may_retry) = (false, true);
             mic.start();
             voice.restart();
             loudness = Loudness::default();
@@ -528,26 +531,33 @@ fn main() -> ! {
             loudness = Loudness::default();
         }
 
-        if is_waiting && !matches!(state, CharmState::Thinking | CharmState::Speaking) {
+        let is_talking = matches!(
+            state,
+            CharmState::Listening | CharmState::Thinking | CharmState::Speaking
+        );
+        if is_waiting && !is_talking {
             is_waiting = false;
-            net::CANCELLED.signal(turn);
+            net::cancel(turn);
+        }
+        if !is_talking {
+            net::WANTED.reset();
+        }
+        if !is_talking || (state == CharmState::Listening && !mic.is_running()) {
+            // Otherwise a hold without a microphone would wait for an old answer.
+            (is_sent, may_retry) = (false, true);
         }
         while let Ok(Answer { turn: of, news }) = net::ANSWERS.try_receive() {
             // Otherwise nobody waits for it any more.
             let is_wanted = is_waiting && of == turn;
             let event = match news {
-                News::Memory(memory) => {
-                    recording = memory;
-                    // The question is sent. Without this, it could be sent again.
-                    recording.clear();
+                _ if !is_wanted => None,
+                News::Asked => {
+                    may_retry = false;
                     None
                 }
                 News::End(result) => {
-                    is_away = false;
-                    if !is_wanted {
-                        continue;
-                    }
                     is_waiting = false;
+                    net::HEARD.clear();
                     playback.close();
                     match result {
                         Ok(())
@@ -558,6 +568,16 @@ fn main() -> ! {
                         }
                         Ok(()) if state == CharmState::Thinking => Some(finished(action)),
                         Ok(()) => None,
+                        // The whole recording is still here for one more try, after the
+                        // finger lets go.
+                        Err(_)
+                            if may_retry
+                                && (state == CharmState::Listening
+                                    || now.saturating_sub(state_started_at) < RETRY_TIME) =>
+                        {
+                            (may_retry, is_sent) = (false, false);
+                            None
+                        }
                         Err(_) if state == CharmState::Speaking => {
                             has_failed_reply = true;
                             None
@@ -568,8 +588,9 @@ fn main() -> ! {
                         Err(_) => Some(CharmEvent::AudioFailed),
                     }
                 }
-                _ if !is_wanted => None,
                 News::Reply(reply, arrived) => {
+                    // Its sound takes the place of the question.
+                    recording.clear();
                     if reply.is_mock {
                         info!("This is a test reply, not a real answer");
                     }
@@ -609,23 +630,43 @@ fn main() -> ! {
                     is_changed && event == CharmEvent::AudioFinished && action == Action::Sleep;
                 if state != CharmState::Speaking && is_waiting {
                     is_waiting = false;
-                    net::CANCELLED.signal(turn);
+                    net::cancel(turn);
                 }
             }
         }
-        if BACKEND.is_some() && state == CharmState::Thinking && !is_waiting && !is_away {
-            if recording.is_silent(voice.room()) {
+        if BACKEND.is_some() && !is_sent {
+            let has_ended = state == CharmState::Thinking;
+            let is_silent = recording.is_silent(voice.room());
+            if has_ended && is_silent {
                 info!("Nobody spoke");
                 let event = CharmEvent::AudioFinished;
                 change(&mut state, &mut state_started_at, event, now);
-            } else {
+            } else if (has_ended && !is_waiting) || (mic.is_running() && !was_listening) {
+                // Already when somebody begins to speak, because connecting takes time.
+                // Again after that, if the first try failed meanwhile.
                 turn = turn.wrapping_add(1);
                 (action, has_failed_reply) = (Action::None, false);
-                let recording = core::mem::replace(&mut recording, Recording::new(&mut []));
-                is_away = true;
-                is_waiting = true;
-                // There is room, because the last answer came back.
-                let _ = net::QUESTIONS.try_send(Question { turn, recording });
+                (is_waiting, sent) = (true, 0);
+                net::QUESTIONS.signal(turn);
+            }
+            // Silence does not leave Tick, and before the room is measured nobody knows
+            // what silence is.
+            let is_heard = has_ended || (mic.is_running() && voice.room().is_some());
+            if is_waiting && !is_silent && is_heard {
+                let samples = recording.samples();
+                while has_ended || samples.len() - sent >= PIECE {
+                    let piece = &samples[sent..samples.len().min(sent + PIECE)];
+                    // Without any sound it is the end.
+                    let heard = (!piece.is_empty()).then(|| Vec::from_slice(piece).unwrap());
+                    if net::HEARD.try_send((turn, heard)).is_err() {
+                        break; // no room, so go on with the next picture
+                    }
+                    sent += piece.len();
+                    if piece.is_empty() {
+                        is_sent = true;
+                        break;
+                    }
+                }
             }
         }
         if BACKEND.is_none()

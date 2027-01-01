@@ -1,8 +1,7 @@
 # Cloud server: plan and approval sheet
 
 Status on 2027-01-01: **the owner approved a staging server, and it runs in Azure with a small
-limit.** It was only asked with a computer's voice. The new firmware is not on the board, and
-nobody has talked to this server with BMO yet.
+limit.** The owner talked to it with BMO on the home network. The phone's hotspot is not tested.
 
 ## Services
 
@@ -29,7 +28,8 @@ Sources:
 ## What goes where
 
 1. BMO sends up to 15 seconds of sound over HTTPS to Azure. Nothing is sent unless a
-   finger holds the screen.
+   finger holds the screen and somebody speaks. It leaves while the person is speaking, and if
+   they cancel, Azure throws it away.
 2. Azure sends the sound to Cloudflare, which returns text. Then it sends the text and the
    last eight messages, and gets an answer. Cloudflare lists both models with zero data
    retention.
@@ -109,6 +109,9 @@ The answers were right, the talk was still there after sleeping, and requests wi
 secret were refused. At a limit that was too low on purpose the server refused requests, but
 Azure refused its first try to stop itself (415, a wrong content type). With the second image
 the app stopped itself two seconds after its start, as Azure's activity log shows.
+
+With BMO on the home network, six questions: first sound 2.8 to 10.6 s after the finger left the
+screen. Of this, connecting and sending took 1 to 3 s, and hearing took more than 4 s twice.
 
 ## Measured on the developer's computer
 

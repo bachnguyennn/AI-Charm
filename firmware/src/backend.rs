@@ -2,10 +2,9 @@
 
 use crate::net::News;
 use crate::protocol::{
-    MAX_HEAD, Part, ReplyReader, TurnError, WAV_HEADER, read_health, read_reply, request_id,
-    time_answer, time_question, unix_time, wav_header,
+    MAX_HEAD, PIECE, Part, ReplyReader, TurnError, chunk, read_health, read_reply, request_id,
+    time_answer, time_question, unix_time,
 };
-use crate::voice::Recording;
 use alloc::vec;
 use core::ffi::{CStr, c_int, c_void};
 use core::fmt::Write as _;
@@ -56,8 +55,8 @@ const HEALTH_TIME: Duration = Duration::from_secs(15);
 /// For finding the server, reaching it, and checking its certificate. It usually takes
 /// 0.6 seconds. A computer that is off often does not answer at all.
 const CONNECT_TIME: Duration = Duration::from_secs(10);
-/// For a whole turn, from the connection to the last sample.
-const TURN_TIME: Duration = Duration::from_secs(30);
+/// For a whole turn, from the connection to the last sample, with 15 seconds to speak.
+const TURN_TIME: Duration = Duration::from_secs(45);
 const SOCKET_BYTES: usize = 8 * 1024;
 const READ_BYTES: usize = 2 * 1024;
 const TIME_SERVERS: [&str; 2] = ["time.cloudflare.com", "pool.ntp.org"];
@@ -108,38 +107,37 @@ impl Client {
         .await
     }
 
-    /// Sends the recording, and then tells everything that arrives. `give_back` gets
-    /// the memory as soon as it is not needed here any more. Stops when `cancelled` is
-    /// ready.
+    /// Sends what `hear` gives while somebody speaks, until it gives nothing. Then tells
+    /// everything that arrives. Stops when `cancelled` is ready.
     pub async fn ask(
         &self,
         server: Option<Ipv4Addr>,
-        recording: &mut Option<Recording<'static>>,
-        give_back: impl Fn(&mut Option<Recording<'static>>),
+        mut hear: impl AsyncFnMut() -> Option<Vec<i16, PIECE>>,
         tell: impl AsyncFn(News),
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), TurnError> {
         let id = request_id(random());
         let limit = TURN_TIME + self.backend.wake_time();
         self.connect(server, limit, cancelled, async |session| {
-            let started = Instant::now();
-            let samples = recording.as_ref().map_or(&[][..], Recording::samples);
             let mut head = String::<768>::new();
             write!(
                 head,
-                "POST /api/v3/voice HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nX-Request-ID: {id}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "POST /api/v3/voice HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nX-Request-ID: {id}\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
                 self.backend.name.to_str().unwrap_or_default(),
                 self.backend.secret,
-                WAV_HEADER + samples.len() * 2
             )
             .map_err(|_| TurnError::Invalid)?;
             session.write_all(head.as_bytes()).await?;
-            session.write_all(&wav_header(samples.len())).await?;
-            // SAFETY: every sample is two plain bytes, in the order that WAV needs.
-            session.write_all(unsafe { samples.align_to().1 }).await?;
+            let mut count = 0;
+            while let Some(samples) = hear().await {
+                session.write_all(&chunk(&samples)).await?;
+                count += samples.len();
+            }
+            tell(News::Asked).await;
+            let started = Instant::now();
+            session.write_all(&chunk(&[])).await?;
             session.flush().await?;
-            info!("Sent {} samples in {} ms", samples.len(), started.elapsed().as_millis());
-            give_back(recording);
+            info!("Sent {count} samples, the last ones after {} ms", started.elapsed().as_millis());
 
             let mut head = Vec::new();
             let (start, reply) = read_start(session, &mut head, |head| read_reply(head, &id)).await?;

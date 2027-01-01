@@ -31,6 +31,10 @@ def is_voice_wav(data: bytes) -> bool:
     return voice_in(data) is not None
 
 
+def is_voice(samples: bytes) -> bool:
+    return len(samples) % 2 == 0 and 1 <= len(samples) // 2 <= MAX_SAMPLES
+
+
 def voice_in(data: bytes) -> bytes | None:
     """The samples, only from the WAV described in docs/PROTOCOL.md with exact sizes."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":

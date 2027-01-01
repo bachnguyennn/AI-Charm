@@ -8,7 +8,6 @@ use crate::portal;
 use crate::protocol::{PIECE, Reply, TurnError};
 use crate::setup::{MAX_NETWORKS, Network, Settings};
 use crate::store::Store;
-use crate::voice::Recording;
 use core::cell::Cell;
 use core::net::Ipv4Addr;
 use core::pin::pin;
@@ -17,7 +16,6 @@ use embassy_executor::Spawner;
 use embassy_futures::{
     join::join,
     select::{Either, select},
-    yield_now,
 };
 use embassy_net::{Runner, Stack, StackResources};
 use embassy_sync::{
@@ -39,15 +37,7 @@ use log::{info, warn};
 use mbedtls_rs::Tls;
 use static_cell::StaticCell;
 
-/// What somebody said, on its way to the backend. Whoever has it owns the memory, so
-/// only one core can use it at a time.
-pub struct Question {
-    pub turn: u32,
-    pub recording: Recording<'static>,
-}
-
-/// What happens to a question, in this order. Every question gets its memory back, and
-/// has an end.
+/// What happens to a question, in this order. Every question has an end.
 pub struct Answer {
     pub turn: u32,
     pub news: News,
@@ -55,8 +45,8 @@ pub struct Answer {
 
 #[allow(clippy::large_enum_variant)] // the sound is what it is for
 pub enum News {
-    /// The question is sent, so this is free for the reply.
-    Memory(Recording<'static>),
+    /// From here on the backend may know the whole question.
+    Asked,
     /// What the reply says about itself, and when it arrived.
     Reply(Reply, Instant),
     Sound(Vec<i16, PIECE>),
@@ -79,11 +69,14 @@ pub enum Screen {
     Failed,
 }
 
-pub static QUESTIONS: Channel<Raw, Question, 1> = Channel::new();
+/// The number of a turn that begins, because somebody begins to speak.
+pub static QUESTIONS: Signal<Raw, u32> = Signal::new();
+/// What was said in a turn. `None` is the end.
+pub static HEARD: Channel<Raw, (u32, Option<Vec<i16, PIECE>>), 4> = Channel::new();
 /// Room for a quarter of a second. The first core empties it with every picture.
 pub static ANSWERS: Channel<Raw, Answer, 8> = Channel::new();
-/// The number of a turn that nobody wants to hear any more.
-pub static CANCELLED: Signal<Raw, u32> = Signal::new();
+/// Nobody wants to hear this turn any more, or one before it.
+static CANCELLED: Signal<Raw, u32> = Signal::new();
 /// Somebody began to speak at this time, so an answer will be needed soon.
 pub static WANTED: Signal<Raw, Instant> = Signal::new();
 pub static COMMANDS: Channel<Raw, Command, 4> = Channel::new();
@@ -94,8 +87,6 @@ static MARK: AtomicU8 = AtomicU8::new(Mark::Offline as u8);
 static SERVER: Mutex<Raw, Cell<Option<Ipv4Addr>>> = Mutex::new(Cell::new(None));
 /// A turn failed, so the connection needs a new check.
 static DOUBT: Signal<Raw, ()> = Signal::new();
-/// A question is ready to go, and it needs the connection for itself.
-static ASKING: Signal<Raw, ()> = Signal::new();
 
 pub const STACK_BYTES: usize = 24 * 1024;
 static STACK: StaticCell<esp_hal::system::Stack<STACK_BYTES>> = StaticCell::new();
@@ -107,10 +98,16 @@ const LONGEST_RETRY: Duration = Duration::from_secs(60);
 const READY_TIME: Duration = Duration::from_secs(60);
 /// Later nobody waits for an answer any more.
 const WANTED_TIME: Duration = Duration::from_secs(30);
-/// After this time a server in the cloud may be asleep again.
-const FRESH_TIME: Duration = Duration::from_secs(60);
 /// Checks in a row that may fail before a server in the cloud is left alone.
 const CLOUD_TRIES: u32 = 3;
+
+/// From now on nobody wants to hear this turn.
+pub fn cancel(turn: u32) {
+    HEARD.clear();
+    // It may not even have begun.
+    QUESTIONS.reset();
+    CANCELLED.signal(turn);
+}
 
 pub fn mark() -> Mark {
     [Mark::Offline, Mark::Connecting, Mark::Ready]
@@ -170,9 +167,13 @@ fn spawn(
     // The radio gives the random numbers their quality, so it comes first.
     let random = RANDOM.init(Trng::try_new().unwrap());
     let seed = || (u64::from(random.random()) << 32) | u64::from(random.random());
+    let mut dhcp = embassy_net::DhcpConfig::default();
+    // The first request often gets lost right after joining. Ask again after 1 second
+    // instead of 10.
+    dhcp.retry_config.discover_timeout /= 10;
     let (stack, runner) = embassy_net::new(
         Interface::station(),
-        embassy_net::Config::dhcpv4(Default::default()),
+        embassy_net::Config::dhcpv4(dhcp),
         HOME.init_with(StackResources::new),
         seed(),
     );
@@ -216,36 +217,30 @@ async fn refuse_setup() {
     }
 }
 
-/// Answers every question, because the memory must always come back.
+/// Ends every turn that begins.
 #[embassy_executor::task]
 async fn answer(client: Option<Client>) {
     loop {
-        let Question { turn, recording } = QUESTIONS.receive().await;
-        let mut recording = Some(recording);
+        let turn = QUESTIONS.wait().await;
         let tell = async |news| ANSWERS.send(Answer { turn, news }).await;
-        // Without waiting, because a turn that is cancelled while it waits would lose
-        // the memory. If there is no room, it goes back after the turn.
-        let give_back = |recording: &mut Option<Recording<'static>>| {
-            if !ANSWERS.is_full()
-                && let Some(memory) = recording.take()
-            {
-                let news = News::Memory(memory);
-                let _ = ANSWERS.try_send(Answer { turn, news }); // only this task sends
+        // What is left of an older turn is thrown away.
+        let hear = async || {
+            loop {
+                let (of, samples) = HEARD.receive().await;
+                if of == turn {
+                    break samples;
+                }
             }
         };
-        let cancelled = async { while CANCELLED.wait().await != turn {} };
+        let cancelled = async { while is_before(CANCELLED.wait().await, turn) {} };
         let mut cancelled = pin!(cancelled);
         let result = match client {
             Some(client) => match select(cancelled.as_mut(), is_ready()).await {
                 Either::First(()) => Err(TurnError::Cancelled),
                 Either::Second(false) => Err(TurnError::Offline),
                 Either::Second(true) => {
-                    ASKING.signal(());
-                    yield_now().await;
                     let server = SERVER.lock(Cell::get);
-                    client
-                        .ask(server, &mut recording, give_back, tell, cancelled)
-                        .await
+                    client.ask(server, hear, tell, cancelled).await
                 }
             },
             None => Err(TurnError::Offline),
@@ -260,11 +255,13 @@ async fn answer(client: Option<Client>) {
                 DOUBT.signal(());
             }
         }
-        if let Some(memory) = recording {
-            tell(News::Memory(memory)).await;
-        }
         tell(News::End(result)).await;
     }
+}
+
+/// The numbers of turns start again after the highest one.
+fn is_before(turn: u32, other: u32) -> bool {
+    turn.wrapping_sub(other) > u32::MAX / 2
 }
 
 /// Waits for a check that is running.
@@ -364,9 +361,12 @@ async fn stay_connected(
     loop {
         show(Mark::Connecting);
         if join_any(controller, client.stack, settings).await {
-            let _ = select(controller.wait_for_disconnect_async(), stay_ready(client)).await;
-            info!("The network is gone");
-            pause = RETRY;
+            let gone = controller.wait_for_disconnect_async();
+            let Either::First(gone) = select(gone, stay_ready(client)).await;
+            // Only the reason, because the rest contains the name of the network.
+            info!("The network is gone: {:?}", gone.map(|gone| gone.reason));
+            // It is usually back at once.
+            pause = Duration::from_secs(1);
         }
         show(Mark::Offline);
         Timer::after(pause).await;
@@ -467,7 +467,7 @@ async fn join_network(
 }
 
 /// Checks the backend now, after a failed turn, and until it answers.
-async fn stay_ready(client: Client) {
+async fn stay_ready(client: Client) -> core::convert::Infallible {
     let is_cloud = client.backend.is_cloud();
     let mut tries = 0;
     loop {
@@ -483,14 +483,21 @@ async fn stay_ready(client: Client) {
                 info!("The backend is ready");
                 DOUBT.reset();
                 show(Mark::Ready);
-                wait_for_doubt(client).await;
+                // A question that comes now wakes the server itself.
+                DOUBT.wait().await;
                 // Somebody just asked something.
                 tries = 1;
             }
             Err(error) => {
                 warn!("The backend is not ready: {error:?}");
+                // Whoever waited for this check knows now. Only a new question is a
+                // reason to check again at once.
+                WANTED.reset();
                 show(Mark::Offline);
-                Timer::after(RETRY).await;
+                let pause = Timer::after(RETRY);
+                if let Either::Second(()) = select(pause, wait_for_speaker()).await {
+                    tries = 1;
+                }
             }
         }
     }
@@ -498,22 +505,4 @@ async fn stay_ready(client: Client) {
 
 async fn wait_for_speaker() {
     while WANTED.wait().await.elapsed() > WANTED_TIME {}
-}
-
-/// Returns when the backend should be checked. Until then it wakes a server in the
-/// cloud as soon as somebody begins to speak, so that it is awake for the question.
-async fn wait_for_doubt(client: Client) {
-    let mut checked = Instant::now();
-    while let Either::Second(()) = select(DOUBT.wait(), wait_for_speaker()).await {
-        if client.backend.is_cloud() && checked.elapsed() > FRESH_TIME {
-            checked = Instant::now();
-            ASKING.reset();
-            let check = client.check(SERVER.lock(Cell::get));
-            // A question does not wait: it wakes the server just as well.
-            if let Either::Second(Err(error)) = select(ASKING.wait(), check).await {
-                warn!("The backend does not wake up: {error:?}");
-                return;
-            }
-        }
-    }
 }

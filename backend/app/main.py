@@ -19,7 +19,7 @@ from starlette._utils import get_route_path
 from starlette.formparsers import MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from .audio import MAX_WAV_BYTES, melody, pcm, sentence, voice_in, wav
+from .audio import MAX_SAMPLES, MAX_WAV_BYTES, is_voice, melody, pcm, sentence, voice_in, wav
 from .intents import ACTION_ALLOWLIST, action_for_message, recognize_portfolio_intent
 
 if TYPE_CHECKING:
@@ -277,13 +277,21 @@ async def _consume_audio(audio: UploadFile, max_upload_bytes: int) -> None:
         await audio.close()
 
 
-async def _read_voice_body(request: Request) -> bytes:
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_WAV_BYTES:
-            raise HTTPException(status_code=413, detail="Audio is too large.")
-    return bytes(body)
+async def _read_voice_body(request: Request, most: int) -> bytes:
+    async def read() -> bytes:
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > most:
+                raise HTTPException(status_code=413, detail="Audio is too large.")
+        return bytes(body)
+
+    try:
+        return await asyncio.wait_for(read(), BODY_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, ClientDisconnect):
+        raise HTTPException(
+            status_code=400, detail="The audio did not arrive."
+        ) from None
 
 
 async def _client_left_within(request: Request, seconds: float) -> bool:
@@ -544,21 +552,33 @@ def create_app(
         return HealthResponse(mode=mode)
 
     @asynccontextmanager
-    async def checked_turn(request: Request):
+    async def checked_turn(request: Request, may_stream: bool = False):
         """Everything up to the answer. Gives the ID and the samples of the recording."""
         refuse_if_closed()
-        if request.headers.get("content-type", "").lower() != "audio/wav":
-            raise HTTPException(status_code=415, detail="audio/wav is required.")
+        content_type = request.headers.get("content-type", "").lower()
+        # Plain samples, sent while somebody speaks, so nobody knows yet how many.
+        is_stream = may_stream and content_type == "audio/pcm"
         content_length = request.headers.get("content-length")
-        if content_length is None:
-            raise HTTPException(status_code=411, detail="Content-Length is required.")
-        if not re.fullmatch(r"[0-9]{1,18}", content_length):
-            raise HTTPException(status_code=400, detail="Bad Content-Length.")
-        if int(content_length) > MAX_WAV_BYTES:
-            raise HTTPException(status_code=413, detail="Audio is too large.")
+        if not is_stream:
+            if content_type != "audio/wav":
+                raise HTTPException(status_code=415, detail="audio/wav is required.")
+            if content_length is None:
+                raise HTTPException(
+                    status_code=411, detail="Content-Length is required."
+                )
+            if not re.fullmatch(r"[0-9]{1,18}", content_length):
+                raise HTTPException(status_code=400, detail="Bad Content-Length.")
+            if int(content_length) > MAX_WAV_BYTES:
+                raise HTTPException(status_code=413, detail="Audio is too large.")
         request_id = request.headers.get("x-request-id", "")
         if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", request_id):
             raise HTTPException(status_code=400, detail="Bad X-Request-ID.")
+        # Before the lock: a device that lost its network may already be back, while its
+        # first try still seems to send.
+        # shortcut: one device, so nobody limits how many send at once; do that before
+        # others get a credential.
+        if is_stream:
+            body = await _read_voice_body(request, MAX_SAMPLES * 2)
         if fault == "busy" or turn_lock.locked():
             raise HTTPException(
                 status_code=429,
@@ -567,22 +587,21 @@ def create_app(
             )
 
         async with turn_lock:
-            try:
-                body = await asyncio.wait_for(
-                    _read_voice_body(request), BODY_TIMEOUT_SECONDS
-                )
-            except (asyncio.TimeoutError, ClientDisconnect):
-                raise HTTPException(
-                    status_code=400, detail="The audio did not arrive."
-                ) from None
-            voice = voice_in(body)
-            if len(body) != int(content_length) or voice is None:
-                raise HTTPException(status_code=400, detail="Not a valid WAV.")
+            if not is_stream:
+                body = await _read_voice_body(request, MAX_WAV_BYTES)
+            if is_stream:
+                voice = body if is_voice(body) else None
+            else:
+                voice = voice_in(body) if len(body) == int(content_length) else None
+            if voice is None:
+                raise HTTPException(status_code=400, detail="Not valid audio.")
             if request_id in recent_ids:
                 raise HTTPException(
                     status_code=409, detail="This X-Request-ID was already used."
                 )
             recent_ids.append(request_id)
+            # Somebody can speak for 15 seconds, and the free time can end meanwhile.
+            refuse_if_closed()
 
             if fault == "down" or (
                 fault == "slow" and await _client_left_within(request, SLOW_SECONDS)
@@ -659,7 +678,9 @@ def create_app(
     async def voice_v3(request: Request) -> Response:
         """Every sentence as soon as it is ready."""
         async with AsyncExitStack() as stack:
-            request_id, voice = await stack.enter_async_context(checked_turn(request))
+            request_id, voice = await stack.enter_async_context(
+                checked_turn(request, may_stream=True)
+            )
             action, emotion, first, more, finish = await stack.enter_async_context(
                 answer(request, voice)
             )

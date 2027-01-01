@@ -2,12 +2,11 @@
 //! moves the bytes; here they are only written and checked.
 
 use crate::face::Expression;
-use crate::voice::{MAX_SAMPLES, SAMPLE_RATE};
+use crate::voice::MAX_SAMPLES;
 use core::fmt::Write;
 use core::time::Duration;
 use heapless::{String, Vec};
 
-pub const WAV_HEADER: usize = 44;
 /// The start of a response with its headers must fit in this many bytes.
 pub const MAX_HEAD: usize = 1024;
 const MAX_HEADERS: usize = 24;
@@ -23,31 +22,16 @@ pub fn request_id(random: [u32; 4]) -> RequestId {
     id
 }
 
-/// The only WAV header that is sent and accepted: 16-bit mono sound at 16 kHz.
-pub fn wav_header(samples: usize) -> [u8; WAV_HEADER] {
-    let bytes = samples as u32 * 2;
-    let mut header = [0; WAV_HEADER];
-    let parts: [&[u8]; 13] = [
-        b"RIFF",
-        &(bytes + 36).to_le_bytes(),
-        b"WAVE",
-        b"fmt ",
-        &16u32.to_le_bytes(),
-        &1u16.to_le_bytes(), // plain samples
-        &1u16.to_le_bytes(), // one channel
-        &SAMPLE_RATE.to_le_bytes(),
-        &(SAMPLE_RATE * 2).to_le_bytes(),
-        &2u16.to_le_bytes(),
-        &16u16.to_le_bytes(),
-        b"data",
-        &bytes.to_le_bytes(),
-    ];
-    let mut at = 0;
-    for part in parts {
-        header[at..at + part.len()].copy_from_slice(part);
-        at += part.len();
+/// Some sound as one chunk of a request that is sent while somebody speaks. Without any
+/// sound it is the last chunk.
+pub fn chunk(samples: &[i16]) -> Vec<u8, { PIECE * 2 + 8 }> {
+    let mut chunk = Vec::new();
+    let _ = write!(chunk, "{:x}\r\n", samples.len() * 2);
+    for sample in samples {
+        let _ = chunk.extend_from_slice(&sample.to_le_bytes());
     }
-    header
+    let _ = chunk.extend_from_slice(b"\r\n");
+    chunk
 }
 
 /// What Tick may do after a reply. The backend can name more actions than this board
@@ -405,17 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn wav_header_has_the_standard_layout() {
-        let header = wav_header(3);
-        assert_eq!(&header[..4], b"RIFF");
-        assert_eq!(header[4..8], 42u32.to_le_bytes());
-        assert_eq!(&header[8..16], b"WAVEfmt ");
-        assert_eq!(header[20..24], [1, 0, 1, 0]);
-        assert_eq!(header[24..28], 16_000u32.to_le_bytes());
-        assert_eq!(header[28..32], 32_000u32.to_le_bytes());
-        assert_eq!(header[32..36], [2, 0, 16, 0]);
-        assert_eq!(&header[36..40], b"data");
-        assert_eq!(header[40..], 6u32.to_le_bytes());
+    fn sound_is_sent_in_chunks_that_the_reader_understands() {
+        assert_eq!(chunk(&[1, -2]), b"4\r\n\x01\x00\xfe\xff\r\n");
+        assert_eq!(chunk(&[]), b"0\r\n\r\n");
+        let whole = chunk(&[7; PIECE]);
+        assert!(whole.starts_with(b"400\r\n") && whole.ends_with(b"\r\n"));
+        assert_eq!(whole.len(), 5 + PIECE * 2 + 2);
     }
 
     #[test]

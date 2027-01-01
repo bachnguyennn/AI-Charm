@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import struct
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from app.ai import (
 )
 from app.audio import MAX_SAMPLES, is_voice_wav, pcm, voice_in
 from app.main import _AiTurns, create_app
-from tests.test_voice_v2 import SECRET, headers, make_wav
+from tests.test_voice_v2 import SECRET, headers, make_wav, plain_server
 
 
 class Fake:
@@ -394,10 +395,11 @@ def test_a_device_that_stops_reading_does_not_block_the_next(monkeypatch):
 def test_leaving_between_two_sentences_stops_the_second():
     async def check():
         fake, device = Fake(answer="One. Two. Three."), Device()
-        good = fake.companion.say
+        good, has_begun = fake.companion.say, threading.Event()
 
         def say(text):
             if text == "Two.":
+                has_begun.set()
                 time.sleep(0.2)
             return good(text)
 
@@ -407,6 +409,7 @@ def test_leaving_between_two_sentences_stops_the_second():
             async with turns.turn(device, bytes(320)) as next_part:
                 await next_part()
                 await next_part()
+                await asyncio.to_thread(has_begun.wait, 5)
                 device.left.set()
                 await next_part()
         await turns.work
@@ -435,3 +438,61 @@ def test_the_mock_streams_too_and_can_break_off():
     assert client.post("/api/v3/voice", content=make_wav()).status_code == 401
     production = create_app(device_secret=SECRET, environment="production")
     assert TestClient(production).get("/openapi.json").status_code == 404
+
+
+def test_sound_can_arrive_while_somebody_speaks():
+    fake, heard = Fake(), []
+    hear = fake.companion.hear
+    fake.companion.hear = lambda sound: heard.append(len(sound)) or hear(sound)
+    client = TestClient(create_app(device_secret=SECRET, ai=fake.companion))
+
+    def ask(pieces, number, version="v3"):
+        about = {**headers(f"turn-{number}"), "Content-Type": "audio/pcm"}
+        url = f"/api/{version}/voice"
+        return client.post(url, content=iter(pieces), headers=about).status_code
+
+    # The pieces may end in the middle of a sample, but not the whole.
+    assert ask([b"\1" * 1023, b"\1" * 1025], 1) == 200
+    assert heard == [1024]
+    assert ask([b"\1" * 1023], 2) == 400
+    assert ask([], 3) == 400
+    assert ask([bytes(MAX_SAMPLES), bytes(MAX_SAMPLES), bytes(2)], 4) == 413
+    assert ask([bytes(MAX_SAMPLES)] * 3, 5) == 413
+    assert ask([bytes(1024)], 6, "v2") == 415
+    assert heard == [1024]
+
+
+def test_the_server_can_close_while_somebody_speaks():
+    fake, is_open = Fake(), [True]
+    app = create_app(
+        device_secret=SECRET, ai=fake.companion, is_open=lambda: is_open[0]
+    )
+
+    def speak():
+        yield bytes(1024)
+        is_open[0] = False
+        yield bytes(1024)
+
+    about = {**headers(), "Content-Type": "audio/pcm"}
+    response = TestClient(app).post("/api/v3/voice", content=speak(), headers=about)
+    assert response.status_code == 503 and not fake.asked
+
+
+def test_half_a_question_is_never_answered():
+    fake = Fake()
+    with plain_server(ai=fake.companion) as port:
+        about = {**headers(), "Content-Type": "audio/pcm", "Transfer-Encoding": "chunked"}
+        head = "POST /api/v3/voice HTTP/1.1\r\nHost: bmo\r\n"
+        head += "".join(f"{name}: {value}\r\n" for name, value in about.items())
+        with socket.create_connection(("127.0.0.1", port)) as device:
+            device.sendall(head.encode() + b"\r\n400\r\n" + bytes(1024) + b"\r\n")
+            time.sleep(0.2)
+        # A network that is gone says nothing, so the first try still seems to send.
+        with socket.create_connection(("127.0.0.1", port)) as gone:
+            gone.sendall(head.encode() + b"\r\n400\r\n" + bytes(1024) + b"\r\n")
+            time.sleep(0.1)
+            assert not fake.said
+            text = head.replace(about["X-Request-ID"], "turn-2")
+            with socket.create_connection(("127.0.0.1", port)) as device:
+                device.sendall(text.encode() + b"\r\n2\r\n\0\0\r\n0\r\n\r\n")
+                assert b" 200 " in device.recv(100)

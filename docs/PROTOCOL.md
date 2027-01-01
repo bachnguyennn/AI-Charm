@@ -20,7 +20,7 @@ Public. `{"status":"ok","mode":"mock"}`, or `"ai"` with real models, and nothing
 ## GET /api/v2/health
 
 The same body, but only with the right credential. The device looks only at the status. The device calls it after it joined
-a network, or at the first recording if the server is in the cloud. Only then it shows that
+a network, or at its first recording after that if the server is in the cloud. Only then it shows that
 it is ready. 503 means that the server's free time is used up.
 
 ## POST /api/v2/voice
@@ -59,7 +59,7 @@ server, and there is no address that somebody else could try.
 | 409 | This `X-Request-ID` is one of the last 256 | Error |
 | 411 | No `Content-Length` | Error |
 | 413 | Body too large, or more than 240,000 samples | Error |
-| 415 | Not `audio/wav` | Error |
+| 415 | Not `audio/wav`, or for version 3 `audio/pcm` | Error |
 | 429 | Another turn is running, or a quota is used up. `Retry-After` in seconds | Error |
 | 503 | A service behind the backend failed | Error |
 
@@ -69,9 +69,15 @@ Errors have a small JSON body `{"detail": "..."}` that never repeats request dat
 
 ## POST /api/v3/voice
 
-The same as version 2, except for the response. Every sentence comes as soon as it is
-spoken, so the device can begin before the answer is complete. The firmware uses this
+The same as version 2, except that both ways can begin early. The firmware uses this
 version. Version 2 stays for the firmware before it.
+
+The device can send its recording while somebody speaks, when nobody knows yet how long it
+will be: `Content-Type: audio/pcm` with `Transfer-Encoding: chunked`. The body is only the
+samples, as in a version 2 recording after its header, and at most 15 seconds. An upload without
+its last chunk is never used. A WAV as in version 2 works too.
+
+Every sentence of the answer comes as soon as it is spoken:
 
 | Part | Value |
 |---|---|
@@ -86,7 +92,9 @@ is complete, then shows an error, and does not do the action.
 
 ## Turns
 
-- The device has one turn at a time and never repeats a request by itself.
+- The device has one turn at a time. It repeats a request only once, with a new
+  ID, and only if the connection failed before the device began to send the last chunk, at
+  most 5 seconds after the finger let go. So the backend never has the whole question twice.
 - A tap, a time limit, or a lost connection ends the turn: the device closes the
   connection and throws away everything that arrives later.
 - The device drops a reply when the ID differs, a header is missing or unknown, the

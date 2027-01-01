@@ -52,8 +52,12 @@
 
 - The network has its own core. The picture and the sound need attention every 17 ms, and
   one encryption step takes longer than that.
-- One buffer of 480,000 bytes serves the recording and then the reply. It moves between the
-  cores by ownership, so the compiler rules out that both use it.
+- One buffer of 480,000 bytes serves the recording and then the reply. Only the first core
+  uses it. The network gets copies of 32 ms through a channel.
+- The recording is sent while somebody speaks. On the board, connecting and sending after the
+  finger took 1 to 3 seconds of every answer. But nothing leaves before there is a voice.
+- A lost request for an address is repeated after 1 second. The library waits 10, and that
+  was most of the time to join a network.
 - HTTPS with mbedTLS. Tick trusts one certificate authority, made on the developer's
   computer, and checks the name and the dates. Without the time from a time server nothing
   is trusted. There is no way to switch any of this off. `embedded-tls` was rejected: it

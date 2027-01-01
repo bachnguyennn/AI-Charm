@@ -65,8 +65,9 @@ different things. Board results are from 2026-12-31, in one home network.
 | Real speech and language model | Hardware-tested with the owner's voice: nine questions, nine answers, no errors. The sound began 1.5 to 4.3 s after the finger left |
 | Voice | Chosen by the owner on the device |
 | Exchangeable providers, quotas, talk that survives a restart | Desktop-tested, with a stand-in for Cloudflare and with the real local models (M4) |
-| Sentences are played as they arrive | Desktop-tested. The firmware builds but is not on the board (M4) |
-| Cloud server | Staging server tested with a synthetic voice, not with BMO. See [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
+| Sentences are played as they arrive | Hardware-tested and confirmed by the owner (M4) |
+| The question is sent while somebody speaks | Desktop-tested. The firmware builds but is not on the board (M4) |
+| Cloud server | The owner talked to the staging server with BMO at home: speech, memory, tap, and QR code work. See [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
 | Phone hotspot | Planned (M4) |
 
 Rollback: commit `414fac7`, the last version without a network.

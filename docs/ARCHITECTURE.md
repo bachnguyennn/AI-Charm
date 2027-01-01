@@ -32,14 +32,17 @@ firmware/
 
 ## One voice turn
 
-1. The finger lets go. If nobody spoke, Tick goes back to idle and nothing is sent.
-2. `main.rs` puts the recording into a `Question` with a new turn number. The recording
-   *moves*: the first core has no access to that memory until it comes back.
-3. `backend.rs` sends it, and the memory comes back in an `Answer`, always, also after an
-   error. Then it checks every header of the reply.
-4. The sound follows in small pieces. `main.rs` puts them into that memory, but only if it
-   still waits for that turn number and the reply is not too old. `Playback` starts with the first
-   whole sentence and is silent when the next one is late.
+1. A finger holds the screen. `main.rs` gives the network a new turn number, and
+   `backend.rs` connects while the person speaks.
+2. As soon as there is a voice, `main.rs` copies the recording to the network in small
+   pieces. It remembers how much is sent, so a slow network only delays the rest. Silence is
+   never sent.
+3. The finger lets go. If nobody spoke, the turn is cancelled. Otherwise the last piece and an
+   end follow. If the connection failed meanwhile, everything is sent again once.
+4. `backend.rs` checks every header of the reply. Its sound follows in small pieces, and
+   `main.rs` puts them in the place of the recording, but only if it still waits for that
+   turn number and the reply is not too old. `Playback` starts with the first whole sentence
+   and is silent when the next one is late.
 5. A tap cancels: the state changes at once, the connection is closed, and whatever still
    arrives is thrown away.
 

@@ -60,25 +60,23 @@ below.
 - **Saving power:** the screen's light is switched 24,000 times per second. Being on for
   20% of the time looks darker and uses less.
 
-## One owner for the recording
+## Giving sound to the other core
 
-A `Question` holds the recording itself, not a reference:
+The recording stays with the first core. The second one gets copies of small pieces:
 
 ```rust
-let recording = core::mem::replace(&mut recording, Recording::new(&mut []));
-net::QUESTIONS.try_send(Question { turn, recording });
+let heard = Vec::from_slice(piece).unwrap();
+net::HEARD.try_send((turn, Some(heard)));
 ```
 
-`try_send` takes the `Question`. After that line the first core cannot touch those 480,000
-bytes, and the compiler refuses to build code that tries. The second core sends them,
-writes the reply over them, and gives them back in an `Answer`. In many languages this
-needs a lock or a careful comment. Here it is a type. `mem::replace` leaves an empty
-recording behind, because a variable must always hold something.
+`try_send` *takes* `heard`. After that line the first core cannot touch that piece, and the
+compiler refuses to build code that tries. In many languages this needs a lock or a careful
+comment. Here it is a type. If there is no room, `try_send` gives an error at once instead of
+waiting, so the picture never stops. `sent` only grows after a success, so nothing gets lost.
 
-**Exercise:** in `firmware/src/main.rs`, use `question.recording` after sending a `question`.
-Read the error (E0382, use of moved value) and explain which line gave the recording away.
-Then try `(turn, recording)` in `answer` in `net.rs`: what happens if you forget to send the
-recording back? The compiler does not catch that one, so the code says it in a comment.
+**Exercise:** in `firmware/src/main.rs`, use `heard` after the line that sends it. Read the
+error (E0382, use of moved value) and explain which word gave the piece away. Then think:
+what would happen to the sound if `sent` grew before `try_send`?
 
 ## How a secure connection works
 
@@ -99,7 +97,8 @@ not prerequisites to understanding the current desktop renderer.
 ## An enum that says what happened
 
 The network core tells the first core about a turn with one type, `News` in `net.rs`. A value
-is *either* `Memory` with the recording, *or* `Sound` with samples, *or* `End` with a result.
+is *either* `Reply` with what the answer says about itself, *or* `Sound` with samples, *or*
+`End` with a result.
 Each case carries its own data, and `match` must handle all of them: add a case, and the
 compiler shows every place that forgot it. In many languages this would be one object with
 fields that are sometimes empty.
