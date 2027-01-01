@@ -113,6 +113,12 @@ the app stopped itself two seconds after its start, as Azure's activity log show
 With BMO on the home network, six questions: first sound 2.8 to 10.6 s after the finger left the
 screen. Of this, connecting and sending took 1 to 3 s, and hearing took more than 4 s twice.
 
+Then BMO sent the question while the owner spoke. With a server that was awake, everything
+was sent within the same second as the finger left. Two questions: 11.2 s with a sleeping
+server, and 6.9 s for a question of 7 s to a server that was awake. In the second, hearing
+took 1.7 s, thinking 2.4 s, the voice 1.5 s, and the first sentence 1 s on its way. So 3 s is
+not reached there.
+
 ## Measured on the developer's computer
 
 In the unpacked image on Linux, with fewer processors, and with a stand-in for Cloudflare
