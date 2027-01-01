@@ -145,7 +145,9 @@ computer in the same network:
 | Microphone with Wi-Fi on | 15,985 to 15,996 Hz, 0 dropped buffers |
 | Playback with Wi-Fi on | 16,017 to 16,021 Hz, no gaps |
 | Frame rate | 60 fps. Single frames of 72 to 91 ms when a setup code appears |
-| Memory | At least 75,800 bytes of fast heap free; stacks 13.0 of 86.4 KB and 12.0 of 24.6 KB |
+| Fast heap free | About 81 KB, and 18 KB while a secure connection is open. It comes back every time |
+| Stacks | 13.0 of 86.4 KB, and 12.0 of 24.6 KB for the network |
+| Waiting for a server that does not answer | Gives up after 30.0 s |
 
 ## Battery: not connected, not tested
 

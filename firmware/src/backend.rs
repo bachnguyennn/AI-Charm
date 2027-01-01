@@ -39,6 +39,9 @@ pub struct Backend {
 include!(concat!(env!("OUT_DIR"), "/backend.rs"));
 
 const HEALTH_TIME: Duration = Duration::from_secs(15);
+/// For finding the server, reaching it, and checking its certificate. It usually takes
+/// 0.6 seconds. A computer that is off often does not answer at all.
+const CONNECT_TIME: Duration = Duration::from_secs(10);
 /// For a whole turn, from the connection to the last sample.
 const TURN_TIME: Duration = Duration::from_secs(30);
 const SOCKET_BYTES: usize = 8 * 1024;
@@ -154,33 +157,41 @@ impl Client {
         let mut socket = TcpSocket::new(self.stack, &mut receive, &mut send);
         let job = with_timeout(limit, async {
             let started = Instant::now();
-            let address = match server {
-                Some(address) => IpAddress::Ipv4(address),
-                None => {
-                    self.look_up(self.backend.name.to_str().unwrap_or_default())
-                        .await?
-                }
-            };
-            socket
-                .connect((address, self.backend.port))
-                .await
-                .map_err(|error| {
-                    warn!("The server does not answer: {error:?}");
-                    TurnError::Connection
-                })?;
-            let config = SessionConfig::Client(ClientSessionConfig {
-                ca_chain: Some(
-                    Certificate::new_no_copy(self.backend.ca).map_err(|_| TurnError::Connection)?,
-                ),
-                server_name: Some(self.backend.name),
-                verify_callback: Some(VerifyCallback {
-                    f: check_dates,
-                    p_ctx: core::ptr::null_mut(),
-                }),
-                ..ClientSessionConfig::new()
+            let connected = with_timeout(CONNECT_TIME, async {
+                let address = match server {
+                    Some(address) => IpAddress::Ipv4(address),
+                    None => {
+                        self.look_up(self.backend.name.to_str().unwrap_or_default())
+                            .await?
+                    }
+                };
+                socket
+                    .connect((address, self.backend.port))
+                    .await
+                    .map_err(|error| {
+                        warn!("The server does not answer: {error:?}");
+                        TurnError::Connection
+                    })?;
+                let config = SessionConfig::Client(ClientSessionConfig {
+                    ca_chain: Some(
+                        Certificate::new_no_copy(self.backend.ca)
+                            .map_err(|_| TurnError::Connection)?,
+                    ),
+                    server_name: Some(self.backend.name),
+                    verify_callback: Some(VerifyCallback {
+                        f: check_dates,
+                        p_ctx: core::ptr::null_mut(),
+                    }),
+                    ..ClientSessionConfig::new()
+                });
+                let mut session = Session::new(self.tls.reference(), &mut socket, &config)?;
+                session.connect().await?;
+                Ok(session)
             });
-            let mut session = Session::new(self.tls.reference(), &mut socket, &config)?;
-            session.connect().await?;
+            let mut session = connected.await.unwrap_or_else(|_| {
+                warn!("The server does not answer in time");
+                Err(TurnError::Connection)
+            })?;
             info!(
                 "Secure connection after {} ms",
                 started.elapsed().as_millis()

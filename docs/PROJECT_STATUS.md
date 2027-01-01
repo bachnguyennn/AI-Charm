@@ -58,9 +58,9 @@ different things. Board results are from 2026-12-31, in one home network.
 | Joins a saved network after a cold start | Hardware-tested after a reset and after losing the network, 4 to 11 s, and after unplugging |
 | Secure connection with name, authority, and date check | Hardware-tested with the right certificate. Wrong ones only desktop-tested against the server, not on the device |
 | Voice turn with the mock backend | Hardware-tested: two turns with a melody, one of them with the QR code |
-| Tap, time limit, late or damaged replies | A tap during the reply is hardware-tested and confirmed by the owner: silent after 0.2 s. A tap while Tick thinks, time limits, and late or damaged replies only desktop-tested |
+| Tap, time limit, late or damaged replies | A tap during the reply is hardware-tested and confirmed by the owner: silent after 0.2 s. So are a tap while Tick thinks and the 30 s limit. Replies that were cut short, had another ID, or had status 429 or 503 played nothing. With the server off Tick was silent too, but thought for 30 s; now 10 s, not seen on the board yet |
 | Offline double tap | Hardware-tested without a network |
-| First touch during sleep only wakes | States desktop-tested; on the device only implemented |
+| First touch during sleep only wakes | Hardware-tested and confirmed by the owner |
 | Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |
 | Real speech, language model, cloud | Planned (M3 and later). The backend is a mock |
 
