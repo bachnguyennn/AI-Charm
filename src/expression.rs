@@ -87,7 +87,7 @@ pub fn draw_expression(
             let radii = SPEAKING_MOUTH[step(now, SPEAKING_STEP_MS, SPEAKING_MOUTH.len())];
             draw_open_mouth(buffer, width, height, radii, 0);
         }
-        CharmState::Idle | CharmState::ShowingQR | CharmState::Error => {
+        _ => {
             draw_idle_brows(buffer, width, height);
             draw_smile(buffer, width, height);
         }

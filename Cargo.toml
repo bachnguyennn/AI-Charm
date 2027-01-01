@@ -9,4 +9,6 @@ minifb = "0.29.1"
 qrcodegen-no-heap = "1.8.1"
 
 [dev-dependencies]
+heapless = "0.9.1"
+httparse = { version = "1.10.1", default-features = false }
 quircs = "0.10.3"

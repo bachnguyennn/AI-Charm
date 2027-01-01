@@ -64,7 +64,7 @@ pub struct Face {
 /// Colors as `0x00RRGGBB`.
 pub const BACKGROUND: u32 = 0xA3E6C1;
 pub const SLEEP_BACKGROUND: u32 = 0x609D89;
-const FEATURE: u32 = 0x173B37;
+pub const FEATURE: u32 = 0x173B37;
 const BLUSH: u32 = 0xEC8F88;
 const MOUTH: u32 = 0x713F48;
 const TONGUE: u32 = 0xF59D9E;

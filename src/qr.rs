@@ -14,8 +14,12 @@ pub type QrStorage = [u8; MAX_VERSION.buffer_len()];
 pub const EMPTY_QR_STORAGE: QrStorage = [0; MAX_VERSION.buffer_len()];
 
 pub fn encode_portfolio_qr(storage: &mut QrStorage) -> Result<QrCode<'_>, DataTooLong> {
+    encode_qr(PORTFOLIO_URL, storage)
+}
+
+pub fn encode_qr<'a>(text: &str, storage: &'a mut QrStorage) -> Result<QrCode<'a>, DataTooLong> {
     QrCode::encode_text(
-        PORTFOLIO_URL,
+        text,
         &mut EMPTY_QR_STORAGE.clone(),
         storage,
         QrCodeEcc::High,

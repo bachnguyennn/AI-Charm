@@ -191,6 +191,10 @@ pub fn made_up_voice(now: Duration) -> (f32, f32) {
 }
 
 fn transition(window: &mut Window, state: &mut CharmState, event: CharmEvent, debug_enabled: bool) {
+    // Setup exists only on the board, and nothing here could end it.
+    if *state == CharmState::ShowingQR && event == CharmEvent::ButtonPressed {
+        return;
+    }
     let accepted = handle_event(state, event);
     let state_name = state_name(state);
     let status = if accepted {
@@ -213,6 +217,8 @@ fn state_name(state: &CharmState) -> &'static str {
         CharmState::Listening => "Listening",
         CharmState::Thinking => "Thinking",
         CharmState::ShowingQR => "Showing QR",
+        CharmState::SettingUp => "Setting up",
+        CharmState::Offline => "Offline",
         CharmState::Error => "Error",
         CharmState::Speaking => "Speaking",
     }

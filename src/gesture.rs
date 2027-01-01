@@ -15,27 +15,40 @@ type Position = (i32, i32);
 pub struct GestureDetector {
     pressed: Option<(Duration, Position)>,
     last_tap: Option<(Duration, Position)>,
-    moved: bool,
+    /// This touch moved or did something already, so it is no tap and no hold.
+    spent: bool,
     holding: bool,
 }
 
 impl GestureDetector {
+    /// Until the finger lifts, this touch is no tap and no hold. It can still be the
+    /// first half of a double tap.
+    pub fn spend_touch(&mut self) {
+        self.spent = true;
+    }
+
+    /// How long the finger holds the screen without moving, after `ButtonPressed`.
+    pub fn held(&self, now: Duration) -> Duration {
+        self.pressed
+            .filter(|_| self.holding && !self.spent)
+            .map_or(Duration::ZERO, |(started_at, _)| {
+                now.saturating_sub(started_at)
+            })
+    }
+
     pub fn update(&mut self, now: Duration, position: Option<Position>) -> Option<CharmEvent> {
         match (self.pressed, position) {
             (None, Some(position)) => {
                 self.pressed = Some((now, position));
-                self.moved = false;
-                self.last_tap
-                    .take()
-                    .is_some_and(|(ended_at, last)| {
-                        now.saturating_sub(ended_at) <= MAX_GAP
-                            && is_near(position, last, MAX_TAP_DISTANCE)
-                    })
-                    .then_some(CharmEvent::DoubleTap)
+                self.spent = self.last_tap.take().is_some_and(|(ended_at, last)| {
+                    now.saturating_sub(ended_at) <= MAX_GAP
+                        && is_near(position, last, MAX_TAP_DISTANCE)
+                });
+                self.spent.then_some(CharmEvent::DoubleTap)
             }
             (Some((started_at, start)), Some(position)) => {
-                self.moved |= !is_near(position, start, MAX_HOLD_DISTANCE);
-                if self.holding || self.moved || now.saturating_sub(started_at) < HOLD_TIME {
+                self.spent |= !is_near(position, start, MAX_HOLD_DISTANCE);
+                if self.holding || self.spent || now.saturating_sub(started_at) < HOLD_TIME {
                     return None;
                 }
                 self.holding = true;
@@ -48,7 +61,7 @@ impl GestureDetector {
                 if core::mem::take(&mut self.holding) {
                     Some(CharmEvent::ButtonReleased)
                 } else {
-                    (is_short && !self.moved).then_some(CharmEvent::Tap)
+                    (is_short && !self.spent).then_some(CharmEvent::Tap)
                 }
             }
             (None, None) => None,
@@ -107,6 +120,49 @@ mod tests {
             events(&steps),
             [(500, ButtonPressed), (900, ButtonReleased)]
         );
+    }
+
+    #[test]
+    fn holding_the_second_tap_of_a_double_tap_does_nothing_more() {
+        let steps = [(0, A), (100, None), (250, A), (900, A), (5_000, None)];
+        assert_eq!(events(&steps), [(100, Tap), (250, DoubleTap)]);
+    }
+
+    #[test]
+    fn a_touch_that_wakes_tick_cannot_record_but_can_start_a_double_tap() {
+        let mut detector = GestureDetector::default();
+        let mut at = |time, position, wakes: bool| {
+            let event = detector.update(Duration::from_millis(time), position);
+            if wakes {
+                detector.spend_touch();
+            }
+            event
+        };
+        assert_eq!(at(0, A, true), None);
+        assert_eq!(at(900, A, false), None);
+        assert_eq!(at(1_000, None, false), None);
+        // The next touch works as always.
+        assert_eq!(at(2_000, A, false), None);
+        assert_eq!(at(2_500, A, false), Some(ButtonPressed));
+        assert_eq!(at(3_000, None, false), Some(ButtonReleased));
+
+        assert_eq!(at(4_000, A, true), None);
+        assert_eq!(at(4_100, None, false), None);
+        assert_eq!(at(4_200, A, false), Some(DoubleTap));
+    }
+
+    #[test]
+    fn a_hold_is_measured_from_the_touch() {
+        let mut detector = GestureDetector::default();
+        let ms = Duration::from_millis;
+        for time in [0, 499] {
+            detector.update(ms(time), A);
+            assert_eq!(detector.held(ms(time)), ms(0));
+        }
+        detector.update(ms(500), A);
+        assert_eq!(detector.held(ms(5_000)), ms(5_000));
+        detector.update(ms(5_100), None);
+        assert_eq!(detector.held(ms(5_200)), ms(0));
     }
 
     #[test]

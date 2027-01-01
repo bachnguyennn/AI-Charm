@@ -98,6 +98,21 @@ impl<'a> Recording<'a> {
         self.loudest.peak = self.loudest.peak.max(loudness.peak);
     }
 
+    /// Memory for a reply with this many samples, in place of the recording. It does
+    /// not count until `end_reply`, so that a reply that is cut short is never played.
+    pub fn begin_reply(&mut self, samples: usize) -> &mut [i16] {
+        self.clear();
+        let samples = samples.min(self.memory.len());
+        self.used = self.used.max(samples);
+        &mut self.memory[..samples]
+    }
+
+    pub fn end_reply(&mut self, samples: usize) {
+        self.len = samples.min(self.used);
+        let samples = self.samples().iter();
+        self.loudest = measure(samples.map(|sample| f32::from(*sample) / 32_768.0));
+    }
+
     pub fn is_full(&self) -> bool {
         self.len == self.memory.len()
     }
@@ -119,6 +134,11 @@ impl<'a> Recording<'a> {
 
     pub fn clipped(&self) -> u32 {
         self.clipped
+    }
+
+    /// A reply is played as it is, but never louder than the speaker was tested with.
+    pub fn reply_gain(&self) -> f32 {
+        (TARGET_PEAK / self.loudest.peak.max(f32::MIN_POSITIVE)).min(1.0)
     }
 
     /// How much louder to play this so that every voice is easy to hear.
@@ -462,5 +482,30 @@ mod tests {
             .windows(2)
             .filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0);
         assert!((109..=110).contains(&rises.count()));
+    }
+
+    #[test]
+    fn a_reply_takes_the_place_of_the_recording_only_when_it_is_complete() {
+        let mut memory = [0; 100];
+        let mut recording = Recording::new(&mut memory);
+        recording.push(&[0.5; 80]);
+        recording.begin_reply(30).fill(7);
+        assert!(recording.samples().is_empty());
+        recording.end_reply(30);
+        assert_eq!(recording.samples(), [7; 30]);
+        assert_eq!(recording.reply_gain(), 1.0);
+        // The rest of the old recording is still there and must go.
+        recording.wipe();
+        assert_eq!(recording.samples(), [7; 30]);
+        recording.clear();
+        recording.wipe();
+        assert_eq!(recording.begin_reply(1_000).len(), 100);
+        // The loudest possible reply is played at the level the speaker can take.
+        recording.begin_reply(10).fill(i16::MIN);
+        recording.end_reply(10);
+        assert!((recording.reply_gain() - TARGET_PEAK).abs() < 0.001);
+        recording.clear();
+        recording.wipe();
+        assert_eq!(memory, [0; 100]);
     }
 }

@@ -11,4 +11,4 @@ ESP_LOG = "info"
 ESP_HAL_CONFIG_DATA_CACHE_LINE_SIZE = "64B"
 
 [unstable]
-build-std = ["core"]
+build-std = ["core", "alloc"]

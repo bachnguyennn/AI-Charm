@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 // The renderer is shared with the desktop simulator.
 #[path = "../../src/audio.rs"]
 mod audio;
@@ -16,25 +18,34 @@ mod gesture;
 mod motion;
 #[path = "../../src/painter.rs"]
 mod painter;
+#[path = "../../src/protocol.rs"]
+mod protocol;
 #[path = "../../src/qr.rs"]
 mod qr;
 #[path = "../../src/raster.rs"]
 mod raster;
+#[path = "../../src/setup.rs"]
+mod setup;
 #[allow(dead_code)]
 #[path = "../../src/state.rs"]
 mod state;
 #[path = "../../src/voice.rs"]
 mod voice;
 
+mod backend;
 mod expander;
 mod lcd;
 mod mic;
+mod net;
 mod panel_init;
+mod portal;
 mod speaker;
 mod stack;
+mod store;
 mod touch;
 
 use audio::{Loudness, VoiceMeter, dbfs};
+use backend::BACKEND;
 use esp_backtrace as _;
 use esp_hal::{
     Blocking,
@@ -54,6 +65,7 @@ use esp_hal::{
     },
     main,
     psram::{Psram, PsramConfig, PsramMode},
+    ram,
     spi::master::Spi,
     time::{Duration, Instant, Rate},
 };
@@ -64,11 +76,14 @@ use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use mic::Mic;
 use motion::{Animator, Input};
+use net::{Answer, Command, Question, Screen};
 use painter::{Painter, outgoing};
-use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr};
+use protocol::{Action, TurnError};
+use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr, encode_qr};
 use raster::{Canvas, Rect};
 use speaker::Speaker;
 use state::{CharmState, expression, handle_event};
+use tinyrlibc as _;
 use touch::Touch;
 use voice::{MAX_SAMPLES, Playback, Recording, SAMPLE_RATE, test_tone};
 
@@ -90,6 +105,13 @@ const LISTEN_TIME: Time = Time::from_secs(16);
 /// Tick thinks for at least this long before it answers.
 const THINK_TIME: Time = Time::from_millis(600);
 const ERROR_TIME: Time = Time::from_secs(2);
+/// Longer than the network takes to give up.
+const ANSWER_TIME: Time = Time::from_secs(35);
+const SETUP_TIME: Time = Time::from_secs(6 * 60);
+/// Holding the setup screen this long removes all saved Wi-Fi networks.
+const FORGET_TIME: Time = Time::from_secs(5);
+/// For the encryption, in the slow but large memory.
+const NETWORK_BYTES: usize = 512 * 1024;
 /// A tap plays a tone and nothing is recorded.
 const SPEAKER_TEST: bool = cfg!(feature = "speaker-test");
 /// Recordings are played back exactly as they came in.
@@ -128,6 +150,14 @@ fn change(state: &mut CharmState, since: &mut Time, event: CharmEvent, now: Time
         *since = now;
     }
     is_changed
+}
+
+/// What happens after Tick has said everything.
+fn finished(action: Action) -> CharmEvent {
+    match action {
+        Action::ShowQr => CharmEvent::QrRequested,
+        Action::None | Action::Sleep => CharmEvent::AudioFinished,
+    }
 }
 
 #[main]
@@ -170,11 +200,11 @@ fn main() -> ! {
     let frame_bytes = PIXELS * size_of::<u32>();
     let voice_bytes = MAX_SAMPLES * size_of::<i16>();
     assert!(
-        memory_size >= frame_bytes + voice_bytes,
+        memory_size >= frame_bytes + voice_bytes + NETWORK_BYTES,
         "PSRAM is not available"
     );
     // SAFETY: PSRAM is mapped, large enough, aligned, zeroed here, and used
-    // only through these two slices, which do not overlap.
+    // only through these two slices and the heap, which do not overlap.
     let (frame, voice_memory) = unsafe {
         memory.write_bytes(0, frame_bytes + voice_bytes);
         (
@@ -182,6 +212,19 @@ fn main() -> ! {
             core::slice::from_raw_parts_mut(memory.add(frame_bytes).cast::<i16>(), MAX_SAMPLES),
         )
     };
+    if BACKEND.is_some() {
+        // The radio needs fast memory, so that comes first.
+        esp_alloc::heap_allocator!(#[ram(reclaimed)] size: esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE);
+        esp_alloc::heap_allocator!(size: 64 * 1024);
+        // SAFETY: see above.
+        unsafe {
+            esp_alloc::HEAP.add_region(esp_alloc::HeapRegion::new(
+                memory.add(frame_bytes + voice_bytes),
+                NETWORK_BYTES,
+                esp_alloc::MemoryCapability::External.into(),
+            ));
+        }
+    }
     let internal_bytes = TRANSFER_BYTES + mic::BUFFER_BYTES + speaker::BUFFER_BYTES;
     info!(
         "Memory: {frame_bytes} bytes for the frame and {voice_bytes} for a recording, of {memory_size} PSRAM bytes; {internal_bytes} internal bytes for DMA"
@@ -263,6 +306,23 @@ fn main() -> ! {
         dma_tx_stream_buffer!(speaker::BUFFER_BYTES, speaker::CHUNK_BYTES),
     );
     let mut recording = Recording::new(voice_memory);
+    // While the network has the recording, `recording` is empty and has no memory.
+    let mut is_away = false;
+    let mut turn = 0u32;
+    let mut is_waiting = false;
+    let mut action = Action::None;
+    // The face right after Tick has spoken.
+    let mut mood = Expression::Happy;
+    let mut setup = 0u32;
+    if let Some(backend) = &BACKEND {
+        net::start(
+            backend,
+            peripherals.TIMG0,
+            peripherals.CPU_CTRL,
+            peripherals.WIFI,
+            peripherals.FLASH,
+        );
+    }
     let mut playback = Playback::new(0, 1.0);
     let mut released_at = Instant::now();
     let mut voice = VoiceMeter::default();
@@ -275,6 +335,8 @@ fn main() -> ! {
     let mut gesture = GestureDetector::default();
     let mut state_started_at = start;
     let mut touched_at = start;
+    let mut is_asleep = false;
+    let mut was_sent_to_sleep = false;
 
     let animation_start = Instant::now();
     let mut report_start = animation_start;
@@ -311,18 +373,46 @@ fn main() -> ! {
         last_touch = position;
         if position.is_some() {
             touched_at = now;
+            // What the last reply asked for ends with the next touch.
+            was_sent_to_sleep = false;
+            mood = Expression::Happy;
         }
 
         let elapsed = now.saturating_sub(state_started_at);
-        let event = gesture.update(now, position).or_else(|| match &state {
+        let is_wake_touch = is_asleep && position.is_some();
+        let touch_event = gesture.update(now, position).filter(|event| {
+            // Without a backend there is nothing to set up.
+            BACKEND.is_some()
+                || state != CharmState::ShowingQR
+                || *event != CharmEvent::ButtonPressed
+        });
+        if is_wake_touch {
+            gesture.spend_touch();
+        }
+        if touch_failures == MAX_TOUCH_FAILURES && state == CharmState::Listening {
+            // Nobody knows whether the finger is still there, so nothing is sent. The
+            // release that the detector sees now does not count in this state.
+            warn!("The touch sensor does not answer, so the recording is thrown away");
+            recording.clear();
+            let event = CharmEvent::AudioFailed;
+            change(&mut state, &mut state_started_at, event, now);
+        }
+        let event = touch_event.or_else(|| match &state {
             CharmState::ShowingQR if elapsed >= QR_TIME => Some(CharmEvent::Timeout),
-            CharmState::Error if elapsed >= ERROR_TIME => Some(CharmEvent::Timeout),
-            CharmState::Listening if recording.is_full() || elapsed >= LISTEN_TIME => {
+            CharmState::Error | CharmState::Offline if elapsed >= ERROR_TIME => {
+                Some(CharmEvent::Timeout)
+            }
+            CharmState::SettingUp if elapsed >= SETUP_TIME => Some(CharmEvent::Timeout),
+            CharmState::Thinking if elapsed >= ANSWER_TIME => Some(CharmEvent::AudioFailed),
+            CharmState::Listening
+                if (recording.is_full() && !is_away) || elapsed >= LISTEN_TIME =>
+            {
                 Some(CharmEvent::Timeout)
             }
             _ => None,
         });
         let was_showing_qr = state == CharmState::ShowingQR;
+        let was_setting_up = state == CharmState::SettingUp;
         if SPEAKER_TEST && event == Some(CharmEvent::Tap) && !speaker.is_running() {
             recording.clear();
             for sample in test_tone() {
@@ -365,7 +455,8 @@ fn main() -> ! {
         let should_listen = state == CharmState::Listening
             && position.is_some()
             && (is_touch_certain || mic.is_running())
-            && !speaker.is_running();
+            && !speaker.is_running()
+            && !is_away;
         if should_listen && !mic.is_running() {
             recording.clear();
             mic.start();
@@ -413,7 +504,71 @@ fn main() -> ! {
             loudness = Loudness::default();
         }
 
-        if state == CharmState::Thinking && now.saturating_sub(state_started_at) >= THINK_TIME {
+        if is_waiting && state != CharmState::Thinking {
+            is_waiting = false;
+            net::CANCELLED.signal(turn);
+        }
+        if let Ok(answer) = net::ANSWERS.try_receive() {
+            let Answer {
+                turn: answered,
+                recording: returned,
+                result,
+            } = answer;
+            recording = returned;
+            is_away = false;
+            if !is_waiting || answered != turn {
+                // Nobody waits for it any more. Without this, a new turn could send it.
+                recording.clear();
+            } else {
+                is_waiting = false;
+                action = Action::None;
+                let event = match result {
+                    Ok((reply, arrived))
+                        if arrived.elapsed().as_millis() < reply.expires_in.as_millis() as u64 =>
+                    {
+                        if reply.is_mock {
+                            info!("This is a test reply, not a real answer");
+                        }
+                        action = reply.action;
+                        mood = match reply.mood {
+                            Expression::Idle => Expression::Happy,
+                            mood => mood,
+                        };
+                        playback = Playback::new(reply.samples, recording.reply_gain());
+                        if reply.samples == 0 {
+                            finished(action)
+                        } else if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                            CharmEvent::ResponseReceived
+                        } else {
+                            CharmEvent::AudioFailed
+                        }
+                    }
+                    Ok(_) => CharmEvent::AudioFailed,
+                    Err(TurnError::Offline | TurnError::Connection) => CharmEvent::Offline,
+                    Err(_) => CharmEvent::AudioFailed,
+                };
+                was_sent_to_sleep = event == CharmEvent::AudioFinished && action == Action::Sleep;
+                change(&mut state, &mut state_started_at, event, now);
+            }
+        }
+        if BACKEND.is_some() && state == CharmState::Thinking && !is_waiting && !is_away {
+            if recording.is_silent(voice.room()) {
+                info!("Nobody spoke");
+                let event = CharmEvent::AudioFinished;
+                change(&mut state, &mut state_started_at, event, now);
+            } else {
+                turn = turn.wrapping_add(1);
+                let recording = core::mem::replace(&mut recording, Recording::new(&mut []));
+                is_away = true;
+                is_waiting = true;
+                // There is room, because the last answer came back.
+                let _ = net::QUESTIONS.try_send(Question { turn, recording });
+            }
+        }
+        if BACKEND.is_none()
+            && state == CharmState::Thinking
+            && now.saturating_sub(state_started_at) >= THINK_TIME
+        {
             let loudest = recording.loudest();
             let noise = voice.room();
             let gain = if RAW { 1.0 } else { recording.gain(noise) };
@@ -462,9 +617,11 @@ fn main() -> ! {
                     error!("The sound had a gap or took too long");
                     CharmEvent::AudioFailed
                 } else {
-                    CharmEvent::AudioFinished
+                    finished(action)
                 };
-                change(&mut state, &mut state_started_at, event, now);
+                let is_changed = change(&mut state, &mut state_started_at, event, now);
+                was_sent_to_sleep = is_changed && !has_failed && action == Action::Sleep;
+                action = Action::None;
             }
         }
         // Nothing is kept once it is not needed any more.
@@ -473,8 +630,48 @@ fn main() -> ! {
         }
         recording.wipe();
 
+        let is_setting_up = state == CharmState::SettingUp;
+        if is_setting_up && !was_setting_up {
+            // The touch that opened setup must not count as a long hold in it.
+            gesture.spend_touch();
+            setup = setup.wrapping_add(1);
+            let _ = net::COMMANDS.try_send(Command::OpenSetup(setup));
+            let areas = painter.erase(&mut Canvas::new(frame, WIDTH, HEIGHT));
+            animator.restart();
+            send(&mut lcd, frame, &areas);
+        }
+        if was_setting_up && !is_setting_up {
+            let _ = net::COMMANDS.try_send(Command::CloseSetup);
+        }
         let is_showing_qr = state == CharmState::ShowingQR;
-        if is_showing_qr {
+        if is_setting_up {
+            if gesture.held(now) >= FORGET_TIME {
+                // The answer ends setup.
+                let _ = net::COMMANDS.try_send(Command::ForgetNetworks);
+                gesture.spend_touch();
+            }
+            let screen = net::SCREENS.try_take();
+            match screen.filter(|(number, _)| *number == setup) {
+                Some((_, Screen::Code(text))) => {
+                    let areas = painter.erase(&mut Canvas::new(frame, WIDTH, HEIGHT));
+                    let mut storage = EMPTY_QR_STORAGE;
+                    let code = encode_qr(&text, &mut storage).unwrap();
+                    let code = draw_qr_code(frame, WIDTH, HEIGHT, &code).unwrap();
+                    painter.covered(code);
+                    send(&mut lcd, frame, &areas);
+                    send(&mut lcd, frame, &[code]);
+                }
+                Some((_, Screen::Done)) => {
+                    let event = CharmEvent::Timeout;
+                    change(&mut state, &mut state_started_at, event, now);
+                }
+                Some((_, Screen::Failed)) => {
+                    let event = CharmEvent::SetupFailed;
+                    change(&mut state, &mut state_started_at, event, now);
+                }
+                None => {}
+            }
+        } else if is_showing_qr {
             if !was_showing_qr {
                 brightness = BRIGHTNESS;
                 backlight.set_duty(brightness).unwrap();
@@ -482,8 +679,8 @@ fn main() -> ! {
                 let code = draw_qr_code(frame, WIDTH, HEIGHT, &qr_code).unwrap();
                 painter.covered(code);
                 animator.restart();
-                let [a, b, c, d, e, f] = areas;
-                send(&mut lcd, frame, &[a, b, c, d, e, f, code]);
+                let [a, b, c, d, e, f, g] = areas;
+                send(&mut lcd, frame, &[a, b, c, d, e, f, g, code]);
             }
         } else {
             let input = Input {
@@ -497,8 +694,19 @@ fn main() -> ! {
                 look: position.map(|(x, y)| (x as f32 / 180.0 - 1.0, y as f32 / 180.0 - 1.0)),
             };
             let elapsed = now.saturating_sub(state_started_at);
-            let expression = expression(&state, elapsed, now.saturating_sub(touched_at));
-            let next = if expression == Expression::Sleeping {
+            let expression = if was_sent_to_sleep && state == CharmState::Idle {
+                Expression::Sleeping
+            } else {
+                match expression(&state, elapsed, now.saturating_sub(touched_at)) {
+                    Expression::Happy => mood,
+                    expression => expression,
+                }
+            };
+            is_asleep = expression == Expression::Sleeping;
+            if BACKEND.is_some() {
+                painter.mark = net::mark();
+            }
+            let next = if is_asleep {
                 (brightness - 1).max(SLEEP_BRIGHTNESS)
             } else {
                 (brightness + 8).min(BRIGHTNESS)
@@ -531,6 +739,19 @@ fn main() -> ! {
             );
             let (stack_used, stack_size) = stack::usage();
             info!("Stack: at most {stack_used} of {stack_size} bytes used");
+            if BACKEND.is_some() {
+                info!(
+                    "Network stack: at most {} of {} bytes used",
+                    stack::second_used(),
+                    net::STACK_BYTES
+                );
+                let internal = esp_alloc::MemoryCapability::Internal.into();
+                info!(
+                    "Heap: {} fast and {} slow bytes free",
+                    esp_alloc::HEAP.free_caps(internal),
+                    esp_alloc::HEAP.free() - esp_alloc::HEAP.free_caps(internal)
+                );
+            }
             if touch_errors > 0 {
                 warn!("{touch_errors} touch reads failed");
                 touch_errors = 0;
@@ -539,8 +760,8 @@ fn main() -> ! {
             (frames, slowest, busy) = (0, Duration::ZERO, Duration::ZERO);
         }
         // Breathing in the dark needs only half the pictures.
-        let is_asleep = brightness == SLEEP_BRIGHTNESS;
-        let frame_time = FRAME_TIME * if is_asleep { 2 } else { 1 };
+        let is_dark = brightness == SLEEP_BRIGHTNESS;
+        let frame_time = FRAME_TIME * if is_dark { 2 } else { 1 };
         while frame_start.elapsed() < frame_time {}
     }
 }

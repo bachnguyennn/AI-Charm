@@ -8,8 +8,13 @@ mod geometry;
 mod gesture;
 mod motion;
 mod painter;
+#[cfg(test)] // used by the firmware, tested here
+#[allow(dead_code)]
+mod protocol;
 mod qr;
 mod raster;
+#[cfg(test)] // used by the firmware, tested here
+mod setup;
 mod simulator;
 mod state;
 mod studio;

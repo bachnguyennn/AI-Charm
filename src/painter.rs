@@ -1,7 +1,7 @@
 //! Repaints only what changed, because writing and sending pixels is most of
 //! the work in a frame on the board.
 
-use crate::face::{BACKGROUND, Face, SLEEP_BACKGROUND, draw_parts};
+use crate::face::{BACKGROUND, FEATURE, Face, SLEEP_BACKGROUND, draw_parts};
 use crate::raster::{Canvas, Rect};
 
 /// Width and height of the round screen.
@@ -11,7 +11,24 @@ const SIZE: i32 = 360;
 const MAX_ROWS: i32 = 40;
 
 /// The areas to send to the screen. Some can be empty.
-pub type Areas = [Rect; 6];
+pub type Areas = [Rect; 7];
+
+/// A small mark above the face for the connection. Its shape tells the state, not only
+/// its color.
+#[derive(Clone, Copy, PartialEq, Default)]
+#[allow(dead_code)] // only the firmware has a connection
+pub enum Mark {
+    /// Tick does not use a network.
+    #[default]
+    Hidden,
+    /// An empty ring.
+    Offline,
+    /// Three small dots.
+    Connecting,
+    /// One full dot.
+    Ready,
+}
+const MARK: (f32, f32) = (180.0, 40.0);
 
 /// The areas worth sending: not empty and not inside another one. Their edges move
 /// out to even positions, because only those were tested with the panel.
@@ -38,7 +55,10 @@ pub fn outgoing(areas: &[Rect]) -> impl Iterator<Item = Rect> + '_ {
 
 /// Remembers what is on the canvas. Everything must be drawn through it.
 pub struct Painter {
-    parts: [Rect; 5],
+    pub mark: Mark,
+    drawn_mark: Mark,
+    /// The parts of the face and the mark.
+    parts: [Rect; 6],
     /// Rows above this one have the sleep color.
     lid: i32,
     face: Option<Face>,
@@ -49,7 +69,9 @@ impl Painter {
     pub fn new(canvas: &mut Canvas) -> Self {
         canvas.clear(rows(0, SIZE), BACKGROUND);
         Self {
-            parts: [Rect::EMPTY; 5],
+            mark: Mark::Hidden,
+            drawn_mark: Mark::Hidden,
+            parts: [Rect::EMPTY; 6],
             lid: 0,
             face: None,
         }
@@ -58,13 +80,16 @@ impl Painter {
     pub fn draw(&mut self, canvas: &mut Canvas, face: &Face) -> Areas {
         let target = ((face.night * SIZE as f32) as i32).clamp(0, SIZE);
         let lid = self.lid + (target - self.lid).clamp(-MAX_ROWS, MAX_ROWS);
-        if lid == self.lid && self.face == Some(*face) {
-            return [Rect::EMPTY; 6];
+        if lid == self.lid && self.face == Some(*face) && self.mark == self.drawn_mark {
+            return [Rect::EMPTY; 7];
         }
         let mut areas = self.clear(canvas, lid);
         self.face = Some(*face);
+        self.drawn_mark = self.mark;
         // All parts, because clearing one can cut into its neighbor.
-        self.parts = draw_parts(canvas, face);
+        let mark = draw_mark(canvas, self.mark, lid);
+        let [a, b, c, d, e] = draw_parts(canvas, face);
+        self.parts = [a, b, c, d, e, mark];
         for (area, part) in areas.iter_mut().zip(self.parts) {
             *area = area.union(part);
         }
@@ -74,7 +99,7 @@ impl Painter {
     /// Leaves only the background, so that another picture can be shown.
     pub fn erase(&mut self, canvas: &mut Canvas) -> Areas {
         let areas = self.clear(canvas, 0);
-        self.parts = [Rect::EMPTY; 5];
+        self.parts = [Rect::EMPTY; 6];
         self.face = None;
         areas
     }
@@ -89,8 +114,8 @@ impl Painter {
     fn clear(&mut self, canvas: &mut Canvas, lid: i32) -> Areas {
         let moved = rows(self.lid.min(lid), self.lid.max(lid));
         self.lid = lid;
-        let [a, b, c, d, e] = self.parts;
-        let areas = [a, b, c, d, e, moved];
+        let [a, b, c, d, e, f] = self.parts;
+        let areas = [a, b, c, d, e, f, moved];
         for area in areas {
             let above = Rect {
                 bottom: area.bottom.min(lid),
@@ -104,6 +129,38 @@ impl Painter {
             canvas.clear(below, BACKGROUND);
         }
         areas
+    }
+}
+
+/// Returns the touched area.
+fn draw_mark(canvas: &mut Canvas, mark: Mark, lid: i32) -> Rect {
+    let (x, y) = MARK;
+    let mut dot = |x: f32, radius: f32, color| {
+        canvas.fill_between(x - radius, x + radius, color, 1.0, |at| {
+            let reach = libm::sqrtf((radius * radius - (at - x) * (at - x)).max(0.0));
+            (y - reach, y + reach)
+        })
+    };
+    match mark {
+        Mark::Hidden => Rect::EMPTY,
+        Mark::Ready => dot(x, 5.0, FEATURE),
+        Mark::Connecting => [x - 12.0, x, x + 12.0]
+            .into_iter()
+            .fold(Rect::EMPTY, |area, x| area.union(dot(x, 3.0, FEATURE))),
+        Mark::Offline => {
+            let is_dark = lid as f32 > y;
+            let area = dot(x, 7.0, FEATURE);
+            dot(
+                x,
+                4.0,
+                if is_dark {
+                    SLEEP_BACKGROUND
+                } else {
+                    BACKGROUND
+                },
+            );
+            area
+        }
     }
 }
 
@@ -125,6 +182,7 @@ mod tests {
     use core::time::Duration;
 
     const SIDE: usize = SIZE as usize;
+    const MARKS: [Mark; 4] = [Mark::Hidden, Mark::Offline, Mark::Connecting, Mark::Ready];
 
     fn blank() -> Vec<u32> {
         vec![0; SIDE * SIDE]
@@ -162,6 +220,7 @@ mod tests {
         let mut screen = pixels.clone();
         let (mut count, mut lid, mut highest) = (0, 0, 0);
         story(|face| {
+            painter.mark = MARKS[count / 50 % 4];
             let areas = painter.draw(&mut Canvas::new(&mut pixels, SIDE, SIDE), face);
             for area in outgoing(&areas) {
                 for y in area.top as usize..area.bottom as usize {
@@ -179,6 +238,7 @@ mod tests {
                 let mut canvas = Canvas::new(&mut fresh, SIDE, SIDE);
                 canvas.clear(rows(0, SIZE), BACKGROUND);
                 canvas.clear(rows(0, lid), SLEEP_BACKGROUND);
+                draw_mark(&mut canvas, MARKS[(count - 1) / 50 % 4], lid);
                 draw_parts(&mut canvas, face);
                 assert!(fresh == pixels, "frame {count} has old pixels");
             }
@@ -196,6 +256,7 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, SIDE, SIDE);
         let mut painter = Painter::new(&mut canvas);
         let mut most = 0;
+        painter.mark = Mark::Offline;
         story(|face| {
             let areas = painter.draw(&mut canvas, face);
             let size = |a: &Rect| (a.right - a.left).max(0) * (a.bottom - a.top).max(0);
@@ -203,6 +264,39 @@ mod tests {
         });
         println!("largest frame: {most} pixels");
         assert!(most <= 25_000, "{most}");
+    }
+
+    #[test]
+    fn the_marks_differ_in_shape_and_stay_clear_of_the_face() {
+        let mut seen: Vec<Vec<u32>> = Vec::new();
+        for mark in MARKS {
+            let mut pixels = blank();
+            let mut canvas = Canvas::new(&mut pixels, SIDE, SIDE);
+            canvas.clear(rows(0, SIZE), BACKGROUND);
+            let area = draw_mark(&mut canvas, mark, 0);
+            assert!(area.is_empty() || (area.top > 25 && area.bottom < 60));
+            assert!(!seen.contains(&pixels));
+            seen.push(pixels);
+        }
+        story(|face| {
+            for eye in &face.eyes {
+                assert!(eye.y - eye.height / 2.0 > 60.0);
+            }
+        });
+    }
+
+    #[test]
+    fn a_new_mark_alone_is_drawn() {
+        let mut pixels = blank();
+        let mut canvas = Canvas::new(&mut pixels, SIDE, SIDE);
+        let mut painter = Painter::new(&mut canvas);
+        let face = crate::face::face(crate::face::Expression::Idle);
+        painter.draw(&mut canvas, &face);
+        painter.mark = Mark::Ready;
+        assert!(!painter.draw(&mut canvas, &face)[5].is_empty());
+        painter.mark = Mark::Hidden;
+        assert!(!painter.draw(&mut canvas, &face)[5].is_empty());
+        assert!(painter.draw(&mut canvas, &face)[5].is_empty());
     }
 
     #[test]

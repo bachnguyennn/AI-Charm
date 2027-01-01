@@ -1,0 +1,314 @@
+//! Talks to the backend over HTTPS, as described in `docs/PROTOCOL.md`.
+
+use crate::protocol::{
+    MAX_HEAD, Reply, TurnError, WAV_HEADER, read_health, read_reply, request_id, time_answer,
+    time_question, unix_time, wav_header,
+};
+use crate::voice::Recording;
+use alloc::vec;
+use core::ffi::{CStr, c_int, c_void};
+use core::fmt::Write as _;
+use core::net::Ipv4Addr;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use embassy_futures::select::{Either3, select3};
+use embassy_net::{
+    IpAddress, Stack,
+    dns::DnsQueryType,
+    tcp::TcpSocket,
+    udp::{PacketMetadata, UdpSocket},
+};
+use embassy_time::{Duration, Instant, with_timeout};
+use embedded_io_async::Write;
+use esp_hal::rng::Rng;
+use heapless::{String, Vec};
+use log::{info, warn};
+use mbedtls_rs::sys::mbedtls_x509_crt;
+use mbedtls_rs::{
+    Certificate, ClientSessionConfig, Session, SessionConfig, SessionError, Tls, VerifyCallback,
+};
+
+pub struct Backend {
+    /// Must be in the certificate.
+    pub name: &'static CStr,
+    pub port: u16,
+    pub secret: &'static str,
+    /// The only authority that Tick trusts.
+    pub ca: &'static [u8],
+}
+
+include!(concat!(env!("OUT_DIR"), "/backend.rs"));
+
+const HEALTH_TIME: Duration = Duration::from_secs(15);
+/// For a whole turn, from the connection to the last sample.
+const TURN_TIME: Duration = Duration::from_secs(30);
+const SOCKET_BYTES: usize = 8 * 1024;
+const TIME_SERVERS: [&str; 2] = ["time.cloudflare.com", "pool.ntp.org"];
+
+/// Unix time at the start of the board, or 0 if unknown. Good until 2106.
+static STARTED_AT: AtomicU32 = AtomicU32::new(0);
+
+fn now() -> Option<i64> {
+    let started = STARTED_AT.load(Relaxed);
+    (started != 0).then(|| i64::from(started) + Instant::now().as_secs() as i64)
+}
+
+fn random() -> [u32; 4] {
+    // The radio is on, so these are truly random.
+    [(); 4].map(|_| Rng::new().random())
+}
+
+#[derive(Clone, Copy)]
+pub struct Client {
+    pub backend: &'static Backend,
+    pub stack: Stack<'static>,
+    pub tls: &'static Tls<'static>,
+}
+
+impl Client {
+    /// Checks that this is the real backend and that it accepts Tick. `server` is used
+    /// instead of looking up the name.
+    pub async fn check(&self, server: Option<Ipv4Addr>) -> Result<(), TurnError> {
+        if now().is_none() {
+            self.ask_for_time().await?;
+        }
+        self.connect(server, HEALTH_TIME, core::future::pending(), async |session| {
+            let backend = self.backend;
+            let mut head = String::<512>::new();
+            write!(
+                head,
+                "GET /api/v2/health HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nConnection: close\r\n\r\n",
+                backend.name.to_str().unwrap_or_default(),
+                backend.secret
+            )
+            .map_err(|_| TurnError::Invalid)?;
+            session.write_all(head.as_bytes()).await?;
+            session.flush().await?;
+            let mut head = Vec::new();
+            read_start(session, &mut head, read_health).await
+        })
+        .await
+    }
+
+    /// Sends the recording and replaces it with the sound of the reply. Stops when
+    /// `cancelled` is ready. Also returns when the reply arrived.
+    pub async fn ask(
+        &self,
+        server: Option<Ipv4Addr>,
+        recording: &mut Recording<'static>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<(Reply, Instant), TurnError> {
+        let id = request_id(random());
+        self.connect(server, TURN_TIME, cancelled, async |session| {
+            let started = Instant::now();
+            let samples = recording.samples();
+            let mut head = String::<768>::new();
+            write!(
+                head,
+                "POST /api/v2/voice HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nX-Request-ID: {id}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                self.backend.name.to_str().unwrap_or_default(),
+                self.backend.secret,
+                WAV_HEADER + samples.len() * 2
+            )
+            .map_err(|_| TurnError::Invalid)?;
+            session.write_all(head.as_bytes()).await?;
+            session.write_all(&wav_header(samples.len())).await?;
+            // SAFETY: every sample is two plain bytes, in the order that WAV needs.
+            session.write_all(unsafe { samples.align_to().1 }).await?;
+            session.flush().await?;
+            info!("Sent {} samples in {} ms", samples.len(), started.elapsed().as_millis());
+
+            let mut head = Vec::new();
+            let (start, reply) = read_start(session, &mut head, |head| read_reply(head, &id)).await?;
+            let arrived = Instant::now();
+            info!("{reply:?} after {} ms", started.elapsed().as_millis());
+
+            // The first part of the file can already be in `head`.
+            let mut early = &head[start..];
+            let mut wav = [0; WAV_HEADER];
+            read_all(session, &mut early, &mut wav).await?;
+            if wav != wav_header(reply.samples) {
+                return Err(TurnError::Invalid);
+            }
+            let memory = recording.begin_reply(reply.samples);
+            // SAFETY: any two bytes are a valid sample.
+            read_all(session, &mut early, unsafe { memory.align_to_mut().1 }).await?;
+            if !early.is_empty() {
+                return Err(TurnError::Invalid);
+            }
+            recording.end_reply(reply.samples);
+            info!("Reply complete after {} ms", started.elapsed().as_millis());
+            Ok((reply, arrived))
+        })
+        .await
+    }
+
+    /// Opens a checked connection for `work`, and always ends it.
+    async fn connect<T>(
+        &self,
+        server: Option<Ipv4Addr>,
+        limit: Duration,
+        cancelled: impl Future<Output = ()>,
+        work: impl AsyncFnOnce(&mut Session<'_, &mut TcpSocket<'_>>) -> Result<T, TurnError>,
+    ) -> Result<T, TurnError> {
+        let (mut receive, mut send) = (vec![0; SOCKET_BYTES], vec![0; SOCKET_BYTES]);
+        let mut socket = TcpSocket::new(self.stack, &mut receive, &mut send);
+        let job = with_timeout(limit, async {
+            let started = Instant::now();
+            let address = match server {
+                Some(address) => IpAddress::Ipv4(address),
+                None => {
+                    self.look_up(self.backend.name.to_str().unwrap_or_default())
+                        .await?
+                }
+            };
+            socket
+                .connect((address, self.backend.port))
+                .await
+                .map_err(|_| TurnError::Connection)?;
+            let config = SessionConfig::Client(ClientSessionConfig {
+                ca_chain: Some(
+                    Certificate::new_no_copy(self.backend.ca).map_err(|_| TurnError::Connection)?,
+                ),
+                server_name: Some(self.backend.name),
+                verify_callback: Some(VerifyCallback {
+                    f: check_dates,
+                    p_ctx: core::ptr::null_mut(),
+                }),
+                ..ClientSessionConfig::new()
+            });
+            let mut session = Session::new(self.tls.reference(), &mut socket, &config)?;
+            session.connect().await?;
+            info!(
+                "Secure connection after {} ms",
+                started.elapsed().as_millis()
+            );
+            work(&mut session).await
+        });
+        // In this order, because the first one that is ready wins.
+        let result = match select3(cancelled, self.stack.wait_link_down(), job).await {
+            Either3::First(()) => Err(TurnError::Cancelled),
+            Either3::Second(()) => Err(TurnError::Connection),
+            Either3::Third(result) => result.unwrap_or(Err(TurnError::TimedOut)),
+        };
+        // Otherwise the server would not notice that Tick is gone.
+        socket.abort();
+        let _ = with_timeout(Duration::from_millis(200), socket.flush()).await;
+        result
+    }
+
+    async fn look_up(&self, name: &str) -> Result<IpAddress, TurnError> {
+        let addresses = self.stack.dns_query(name, DnsQueryType::A).await;
+        addresses
+            .ok()
+            .and_then(|addresses| addresses.first().copied())
+            .ok_or(TurnError::Connection)
+    }
+
+    /// The board has no clock that runs while it is off. Without the time no
+    /// certificate is accepted.
+    async fn ask_for_time(&self) -> Result<(), TurnError> {
+        let (mut receive_meta, mut send_meta) =
+            ([PacketMetadata::EMPTY; 2], [PacketMetadata::EMPTY; 2]);
+        let (mut receive, mut send) = ([0; 128], [0; 128]);
+        let mut socket = UdpSocket::new(
+            self.stack,
+            &mut receive_meta,
+            &mut receive,
+            &mut send_meta,
+            &mut send,
+        );
+        socket.bind(0).map_err(|_| TurnError::Connection)?;
+        for name in TIME_SERVERS {
+            let Ok(Ok(address)) = with_timeout(Duration::from_secs(5), self.look_up(name)).await
+            else {
+                continue;
+            };
+            let [a, b, ..] = random();
+            let nonce = ((u64::from(a) << 32) | u64::from(b)).to_be_bytes();
+            let _ = socket.send_to(&time_question(nonce), (address, 123)).await;
+            let mut packet = [0; 128];
+            let answer = with_timeout(Duration::from_secs(3), socket.recv_from(&mut packet)).await;
+            if let Ok(Ok((length, from))) = answer
+                && from.endpoint.addr == address
+                && let Some(time) = time_answer(&packet[..length], nonce)
+                // It cannot be earlier than the build.
+                && time >= BUILT_AT
+            {
+                STARTED_AT.store((time - Instant::now().as_secs() as i64) as u32, Relaxed);
+                info!("The time is known");
+                return Ok(());
+            }
+        }
+        warn!("No time server answered");
+        Err(TurnError::Connection)
+    }
+}
+
+impl From<SessionError> for TurnError {
+    fn from(error: SessionError) -> Self {
+        warn!("Connection: {error}");
+        Self::Connection
+    }
+}
+
+/// Reads until `parse` understands the start of the response. More bytes can follow it
+/// in `head`.
+async fn read_start<T>(
+    session: &mut Session<'_, &mut TcpSocket<'_>>,
+    head: &mut Vec<u8, MAX_HEAD>,
+    parse: impl Fn(&[u8]) -> Result<Option<T>, TurnError>,
+) -> Result<T, TurnError> {
+    loop {
+        let mut part = [0; 256];
+        let space = part.len().min(MAX_HEAD - head.len());
+        let count = session.read(&mut part[..space]).await?;
+        let _ = head.extend_from_slice(&part[..count]); // there is space
+        if let Some(found) = parse(head)? {
+            return Ok(found);
+        }
+        if count == 0 {
+            return Err(TurnError::Invalid);
+        }
+    }
+}
+
+/// Fills `target` completely, first from `early`.
+async fn read_all(
+    session: &mut Session<'_, &mut TcpSocket<'_>>,
+    early: &mut &[u8],
+    target: &mut [u8],
+) -> Result<(), TurnError> {
+    let (first, rest) = early.split_at(early.len().min(target.len()));
+    target[..first.len()].copy_from_slice(first);
+    *early = rest;
+    let mut at = first.len();
+    while at < target.len() {
+        match session.read(&mut target[at..]).await? {
+            0 => return Err(TurnError::Invalid), // cut short
+            count => at += count,
+        }
+    }
+    Ok(())
+}
+
+/// mbedTLS was built without a clock, so it checks everything except the dates.
+///
+/// # Safety
+/// Called by mbedTLS with a valid certificate and valid flags.
+unsafe extern "C" fn check_dates(
+    _context: *mut c_void,
+    certificate: *mut mbedtls_x509_crt,
+    _depth: c_int,
+    flags: *mut u32,
+) -> c_int {
+    let (from, to) = unsafe { ((*certificate).valid_from, (*certificate).valid_to) };
+    let [from, to] =
+        [from, to].map(|at| unix_time([at.year, at.mon, at.day], [at.hour, at.min, at.sec]));
+    if !now().is_some_and(|now| (from..=to).contains(&now)) {
+        warn!("A certificate is not valid at this time");
+        // The time itself may be wrong, so ask again before the next try.
+        STARTED_AT.store(0, Relaxed);
+        unsafe { *flags |= mbedtls_rs::sys::MBEDTLS_X509_BADCERT_EXPIRED };
+    }
+    0
+}
