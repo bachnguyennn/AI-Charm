@@ -91,6 +91,9 @@
   that are not in its list, such as "apps" and every number in digits. eSpeak NG has the
   GPLv3: fine on one's own computer, to be checked before giving the backend to others.
 - Parakeet TDT 0.6B v2 is from NVIDIA, CC BY 4.0. Kokoro 82M is Apache 2.0.
+- The voice is original: the stock Kokoro speaker `af_sky`, 1.25 times higher, with a 6 ms
+  echo that sounds electronic. The owner chose it from three on the device. It does not
+  imitate the performer of any character.
 - The language model only talks. Actions come from fixed rules, and only when the whole
   sentence is a command, so neither a wrong answer nor "I had a hard time" can do anything.
 - The last eight messages stay in memory for five minutes, so that "double that" works.

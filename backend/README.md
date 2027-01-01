@@ -79,7 +79,7 @@ $env:OLLAMA_HOST = "127.0.0.1:11434"; ollama serve
 uv run --no-project --python 3.12 --with-requirements requirements.txt --with-requirements requirements-ai.txt python serve_local.py --ai C:\path\to\models
 ```
 
-`--voice` takes another Kokoro voice by number. Without `--ai` the backend is the mock.
+`--voice` takes another voice from `VOICES` in `app/ai.py`. Without `--ai` the backend is the mock.
 
 ## Version 1
 

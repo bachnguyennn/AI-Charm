@@ -37,6 +37,26 @@ nothing about the owner's mail, calendar or private life."""
 NOT_HEARD = "Sorry, I didn't catch that."
 TOO_LONG = "That answer is too long for me to say. Can you ask for a smaller part?"
 
+
+@dataclass(frozen=True)
+class Voice:
+    """An original voice: a stock Kokoro speaker, made smaller and a little electronic."""
+
+    speaker: int
+    pitch: float
+    buzz: float
+
+
+VOICES = {
+    "plain": Voice(speaker=3, pitch=1.0, buzz=0.0),
+    "bright": Voice(speaker=3, pitch=1.14, buzz=0.2),
+    "gadget": Voice(speaker=4, pitch=1.2, buzz=0.45),
+    "robot": Voice(speaker=10, pitch=1.25, buzz=0.55),
+}
+_BUZZ_DELAY = SAMPLE_RATE * 6 // 1000
+_LOUDNESS = 0.09
+_LOUDEST = 0.7
+
 _COMMANDS = {
     "show_qr": r"(show|open|display)( me)?( my| your| the)?"
     r" (website|site|portfolio|q ?r|code|q ?r code|portfolio (q ?r )?code)",
@@ -94,6 +114,17 @@ def to_device_rate(sound: np.ndarray, rate: int) -> np.ndarray:
     return (np.fft.irfft(spectrum, size) * (size / len(sound))).astype(np.float32)
 
 
+def in_character(sound: np.ndarray, buzz: float) -> np.ndarray:
+    """Add a very short echo, which sounds electronic, and make all voices equally loud."""
+    if buzz:
+        silence = np.zeros(_BUZZ_DELAY, np.float32)
+        sound = np.append(sound, silence) + buzz * np.append(silence, sound)
+    loudness, peak = np.sqrt(np.mean(sound**2)), np.abs(sound).max()
+    if peak == 0:
+        return sound
+    return (sound * min(_LOUDNESS / loudness, _LOUDEST / peak)).astype(np.float32)
+
+
 def ask_ollama(messages: list[dict]) -> tuple[str, bool]:
     """Return the answer and whether it was cut off."""
     body = {
@@ -129,7 +160,7 @@ def silence_native_logs() -> None:
 class Speech:
     """Speech to text and text to speech, both on the processor."""
 
-    def __init__(self, models: Path, voice: int) -> None:
+    def __init__(self, models: Path, voice: Voice) -> None:
         silence_native_logs()
         import sherpa_onnx
 
@@ -166,10 +197,13 @@ class Speech:
         return stream.result.text.strip()
 
     def say(self, text: str) -> np.ndarray:
-        sound = self.mouth.generate(text, sid=self.voice)
+        voice = self.voice
+        # Spoken slower and then played faster: higher, but not hurried.
+        sound = self.mouth.generate(text, sid=voice.speaker, speed=1 / voice.pitch)
         if not len(sound.samples):
             raise ValueError("no sound")
-        return to_device_rate(np.array(sound.samples, np.float32), sound.sample_rate)
+        samples = np.array(sound.samples, np.float32)
+        return in_character(to_device_rate(samples, sound.sample_rate * voice.pitch), voice.buzz)
 
 
 class Companion:
@@ -231,7 +265,7 @@ class Companion:
         if not text:
             sentences = [NOT_HEARD]
         elif action == "show_qr":
-            sentences, emotion = ["Here is my website!"], "happy"
+            sentences, emotion = ["Here is your website, Boss!"], "happy"
         elif action == "tell_time":
             sentences = [spoken_time(time.localtime())]
         elif action == "dance":

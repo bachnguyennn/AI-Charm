@@ -18,6 +18,7 @@ from app.ai import (
     AiError,
     Companion,
     command_in,
+    in_character,
     sentences_of,
     spoken_time,
     to_device_rate,
@@ -128,6 +129,18 @@ def test_text_sound_and_time():
     assert np.abs(to_device_rate(tone, 24_000) - expected).max() < 0.01
     # Louder than possible must not wrap around into noise.
     assert wav(np.array([2.0, -2.0]))[44:] == b"\xff\x7f\x01\x80"
+
+
+def test_all_voices_are_equally_loud_and_never_too_loud():
+    tone = np.sin(2 * np.pi * 440 * np.arange(16_000) / 16_000).astype(np.float32)
+    for level in (0.01, 1.0):
+        for buzz in (0.0, 0.7):
+            sound = in_character(tone * level, buzz)
+            assert abs(np.sqrt(np.mean(sound**2)) - 0.09) < 0.001
+    click = np.zeros(1_000, np.float32)
+    click[5] = 1
+    assert np.abs(in_character(click, 0.7)).max() <= 0.7001
+    assert not in_character(np.zeros(10, np.float32), 0.7).any()
 
 
 def test_a_failure_says_nothing_and_logs_no_words(capsys):

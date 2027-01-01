@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--ai", type=Path, help="folder with the speech models")
-    parser.add_argument("--voice", type=int, default=3, help="number of the Kokoro voice")
+    parser.add_argument("--voice", default="robot", help="name from VOICES in app/ai.py")
     args = parser.parse_args()
 
     device_env = args.dir / "device.env"
@@ -30,9 +30,11 @@ def main() -> None:
 
     companion = None
     if args.ai:
-        from app.ai import Companion, Speech, ask_ollama
+        from app.ai import VOICES, Companion, Speech, ask_ollama
 
-        speech = Speech(args.ai, args.voice)
+        if args.voice not in VOICES:
+            parser.error(f"--voice must be one of {', '.join(VOICES)}")
+        speech = Speech(args.ai, VOICES[args.voice])
         # Loads the language model, so the first question does not wait for it.
         ask_ollama([{"role": "user", "content": "Say hi."}])
         speech.say("Hi.")
