@@ -66,7 +66,7 @@ different things. Board results are from 2026-12-31, in one home network.
 | Voice | Chosen by the owner on the device |
 | Exchangeable providers, quotas, talk that survives a restart | Desktop-tested, with a stand-in for Cloudflare and with the real local models (M4) |
 | Sentences are played as they arrive | Desktop-tested. The firmware builds but is not on the board (M4) |
-| Cloud server | Prepared, not deployed. Needs approval, see [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
+| Cloud server | Staging server tested with a synthetic voice, not with BMO. See [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
 | Phone hotspot | Planned (M4) |
 
 Rollback: commit `414fac7`, the last version without a network.

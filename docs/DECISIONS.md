@@ -104,7 +104,7 @@
 
 ## Cloud server
 
-Prepared, not deployed. Plan, limits, and measurements are in [DEPLOYMENT.md](DEPLOYMENT.md).
+A staging server runs. Plan, limits, and measurements are in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 - Hearing, thinking, and speaking are three functions, and `app/providers.py` picks who does
   each. A provider in the cloud can fall back to the local one, never the other way

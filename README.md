@@ -18,7 +18,7 @@ A separate FastAPI backend provides mock responses, or real answers from local m
 - Tick gets sleepy after a minute without a touch, then sleeps until the next one.
 - Offline portfolio QR display with an independent decode test.
 - A FastAPI backend with request validation: a mock, or real answers from local models.
-  A version for the cloud is prepared but not deployed.
+  A version for the cloud runs as a test.
 - On the board: Wi-Fi setup by phone and voice turns over HTTPS with that mock.
 - Optional real speech and answers from models on your computer, see `backend/README.md`.
   What was tested on the board is in [the status](docs/PROJECT_STATUS.md).

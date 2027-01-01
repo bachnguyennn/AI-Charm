@@ -31,9 +31,14 @@ def stop_this_app() -> None:
         stop = urllib.request.Request(
             f"{AZURE}{os.environ['BMO_APP_ID']}/stop?api-version=2026-07-01",
             data=b"",
-            headers={"Authorization": f"Bearer {token}"},
+            # Without a type Python sends the one of a form, and Azure refuses that.
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
         )
         opener.open(stop, timeout=10).close()
     except Exception as error:
         # Tried again in a few seconds.
-        print(f"The app could not be stopped: {type(error).__name__}", flush=True)
+        name = f"{type(error).__name__} {getattr(error, 'code', '')}"
+        print(f"The app could not be stopped: {name}", flush=True)

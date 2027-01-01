@@ -2,8 +2,7 @@
 # Puts the server on Azure Container Apps (Express) and prepares the firmware build.
 #
 # It creates things in YOUR accounts, so read docs/DEPLOYMENT.md first. Nobody runs it
-# automatically. It was never run so far: only `bash -n` and the stand-in tests in
-# tests/test_deploy.py have checked it.
+# automatically.
 #
 # Before: `az login` with the student subscription, a Cloudflare account on the free
 # plan without a payment method, a D1 database, and a token that may only use
@@ -15,11 +14,16 @@ set -euo pipefail
 REGION=${REGION:-canadacentral}
 CPU=${CPU:-4.0}
 MEMORY=${MEMORY:-8.0Gi}
+LIMIT=${BMO_MONTHLY_VCPU_SECONDS:-140000}
 LOCAL="$(cd "$(dirname "$0")/.." && pwd)/.local"
 ROOT_URL=https://cacerts.digicert.com/DigiCertGlobalRootG2.crt
 ROOT_SHA256=cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f
 
 [[ $BMO_IMAGE == *@sha256:* ]] || { echo "BMO_IMAGE needs its digest." >&2; exit 1; }
+[[ $LIMIT =~ ^[1-9][0-9]{0,5}$ && $LIMIT -le 140000 ]] || {
+    echo "BMO_MONTHLY_VCPU_SECONDS must be from 1 to 140000." >&2
+    exit 1
+}
 [[ ! -e $LOCAL/cloud.env ]] || { echo "$LOCAL/cloud.env exists already." >&2; exit 1; }
 
 # A paid subscription would go on after the free grant. This one stops instead.
@@ -32,6 +36,12 @@ offer=$(command az rest --method get --url \
     --query "[subscriptionPolicies.quotaId, subscriptionPolicies.spendingLimit]" -o tsv | xargs)
 [[ $offer == AzureForStudents*" On" ]] || {
     echo "Not an Azure for Students subscription with a spending limit: $offer" >&2
+    exit 1
+}
+
+# A broken extension should show now and not halfway.
+[[ $(az containerapp env create --help) == *environment-mode* ]] || {
+    echo "The containerapp extension does not work or is too old." >&2
     exit 1
 }
 
@@ -100,6 +110,7 @@ name=$(az containerapp create --name "$app" --resource-group $GROUP --environmen
     BMO_TALK_KEY=secretref:talk CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" \
     BMO_D1="$BMO_D1" BMO_PROCESSORS="$CPU" BMO_THREADS="${CPU%.*}" TZ=America/Toronto \
     BMO_APP_ID="$app_id" AZURE_CLIENT_ID="$client" \
+    BMO_MONTHLY_VCPU_SECONDS="$LIMIT" \
     --query properties.configuration.ingress.fqdn --output tsv)
 
 cat > "$LOCAL/cloud.env" <<END
@@ -110,4 +121,5 @@ BMO_CA_FILE=cloud-ca.der
 END
 trap - EXIT
 echo "Done. Build the firmware with BMO_SETTINGS=cloud.env."
-echo "To delete everything in Azure: bash '$LOCAL/undo-$app.sh'"
+echo "You are finished. Only if you ever want to DELETE the server again, use Git Bash:"
+echo "    bash '$LOCAL/undo-$app.sh'"

@@ -1,8 +1,8 @@
 # Cloud server: plan and approval sheet
 
-Status on 2026-12-31: **prepared and tested on one computer. Nothing is deployed, no
-account exists, nothing was spent, and the new firmware is not on the board.** This page
-says what would happen after the owner approves it.
+Status on 2027-01-01: **the owner approved a staging server, and it runs in Azure with a small
+limit.** It was only asked with a computer's voice. The new firmware is not on the board, and
+nobody has talked to this server with BMO yet.
 
 ## Services
 
@@ -61,16 +61,22 @@ Before each request the worst case is taken from the counter in one step. If the
 be read, nothing is used. A question costs about 11 neurons, so Azure's time is the real
 limit:
 
-| Size | Time awake per day | Talks per day (3 minutes, then asleep after 60 s / 300 s) |
+| Size | Time awake per day | Talks per day (3 minutes, then asleep after 5.5 to 7 minutes) |
 |---|---|---|
-| 4 vCPU, 8 GiB (recommended) | 19 minutes | 3.2 / 1.9 |
-| 2 vCPU, 4 GiB | 39 minutes | 6.5 / 3.9 |
+| 4 vCPU, 8 GiB (recommended) | 19 minutes | 1.6 to 1.9 |
+| 2 vCPU, 4 GiB | 39 minutes | 3.2 to 3.7 |
 
 Every start costs two minutes more than the talk: one for waking up, and one that is counted
-in advance. A talk of three minutes is about ten questions. How soon Express lets a server sleep is not
-documented; it has to be measured.
+in advance. A talk of three minutes is about ten questions. Express lets the server sleep 5.5 to 7 minutes
+after the last question, and ignores `cooldownPeriod`.
 
-When Azure's share is used up, the server stops its own app with a role that allows only
+Azure's free share belongs to the whole subscription. If other container apps use it up, BMO's
+time is paid from the student credit: at the list price in Canada Central about US$0.60 per
+hour awake with 4 vCPU, and about US$5.90 per month at our limit, if the app stops itself as it should. When the credit is gone, every
+project in the subscription stops. Check the other apps first, and set a lower
+`BMO_MONTHLY_VCPU_SECONDS` before running `azure.sh` if needed.
+
+When BMO's own share is used up, the server stops its own app with a role that allows only
 that. BMO then shows the disconnected face until the owner runs `az containerapp start`.
 Otherwise somebody who finds the address could keep the server awake with requests that it
 refuses. The address also has a random name.
@@ -84,6 +90,25 @@ Three things are not counted exactly: the time before the program starts (one mi
 assumed), up to a minute while the counter does not answer, and a server that fails to start
 again and again. If stopping fails too, the student credit
 is used next, which is not the owner's money, and then Azure stops the subscription.
+
+## Measured on the staging server
+
+On 2027-01-01 from a computer at home, with 4 vCPU and 22 questions in a synthetic voice. The
+phone's hotspot and BMO itself are not included.
+
+| | |
+|---|---|
+| Wake up until ready | 6.4 s and 6.8 s (two tries) |
+| First sentence is there, awake | 2.9 s in the middle, 1.5 to 7.7 s. Below 3 s in 13 of 22 |
+| Silence between two sentences | None |
+| Hearing (Cloudflare) | Mostly 0.4 to 2.5 s, once 6.2 s |
+| Thinking (Cloudflare) | Mostly 0.3 to 1.3 s, once 4.3 s |
+| Speaking the first sentence | 0.5 to 1.7 s |
+
+The answers were right, the talk was still there after sleeping, and requests without the
+secret were refused. At a limit that was too low on purpose the server refused requests, but
+Azure refused its first try to stop itself (415, a wrong content type). The corrected request
+stopped the app when it was sent by hand.
 
 ## Measured on the developer's computer
 
@@ -100,7 +125,6 @@ processors can be slower. The way from BMO to the server is not included.
 |---|---|
 | Start until ready, files already in memory | 1.6 s alone, 2 to 6 s in the benchmark |
 | The same, from this computer's slow disk | 34 to 42 s |
-| On Azure | Not known. Microsoft measured about 1.5 s for Express and 20 s for the usual plan, with a small image. Ours is about 450 MB to download and 680 MB unpacked |
 | Memory | At most 760 MB |
 
 With local models: first sentence after 0.8 to 2.7 s, no silence between sentences.

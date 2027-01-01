@@ -22,6 +22,7 @@ echo "$*" >> "$LOG"
 case "$*" in
 "account show"*) echo my-subscription ;;
 "rest "*) printf '%s\\n' $OFFER ;;
+"containerapp env create --help"*) echo "${HELP---environment-mode}" ;;
 "containerapp env create"*) exit ${BROKEN:-0} ;;
 "role assignment"*) exit ${NO_ROLE:-0} ;;
 "identity create"*) printf '%s\\n' my-identity my-client my-principal ;;
@@ -73,6 +74,7 @@ def test_the_deployment_can_cost_nothing_and_writes_the_settings(tmp_path):
     assert "--min-replicas 0 --max-replicas 1" in log and "--logs-destination none" in log
     app = log.split("containerapp create --name ")[1].split()[0]
     assert f"BMO_APP_ID=/subscriptions/my-subscription/resourceGroups/{app}/providers/Microsoft.App/containerApps/{app}" in log
+    assert "BMO_MONTHLY_VCPU_SECONDS=140000" in log
     assert "AZURE_CLIENT_ID=my-client" in log and "--user-assigned my-identity" in log
     # The right to stop comes before the app, and everything uses the checked subscription.
     assert log.index("role assignment create") < log.index("containerapp create")
@@ -101,6 +103,12 @@ def test_a_subscription_that_can_cost_money_is_refused(tmp_path, offer):
 
 @pytest.mark.skipif(not BASH, reason="needs bash")
 def test_a_failure_leaves_nothing_behind(tmp_path):
+    for limit in ("0", "140001", "many"):
+        done, log = run(tmp_path, BMO_MONTHLY_VCPU_SECONDS=limit)
+        assert done.returncode != 0 and not log
+    done, log = run(tmp_path, HELP="")
+    assert done.returncode != 0 and "group create" not in log
+    (tmp_path / "log").unlink()
     done, log = run(tmp_path, BROKEN="1")
     assert done.returncode != 0 and re.search(r"group delete --name bmo-\w{16} --yes", log)
     assert not (tmp_path / ".local" / "cloud.env").exists()

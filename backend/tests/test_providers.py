@@ -221,6 +221,7 @@ def test_the_app_may_stop_only_itself(monkeypatch):
     assert asked[0][1].startswith("http://localhost/token?resource=https%3A%2F%2Fmanagement")
     method, url, sent = asked[1]
     assert method == "POST" and sent["Authorization"] == "Bearer my-token"
+    assert sent["Content-type"] == "application/json"  # else Azure says 415
     assert url == "https://management.azure.com/apps/bmo/stop?api-version=2026-07-01"
     monkeypatch.delenv("IDENTITY_ENDPOINT")
     azure.stop_this_app()  # does not break the thread that counts
