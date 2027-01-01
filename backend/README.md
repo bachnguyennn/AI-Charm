@@ -18,6 +18,50 @@ Copy-Item .env.example .env
 py -m uvicorn app.main:app --reload --env-file .env
 ```
 
+## HTTPS for the device
+
+The device only talks HTTPS. From `backend\`:
+
+```powershell
+uv run --no-project --with-requirements requirements-dev.txt python dev_setup.py
+uv run --no-project --with-requirements requirements.txt python serve_local.py
+```
+
+`dev_setup.py` creates `.local\` with the certificates, the server key, and
+`device.env` with a new device secret. The firmware build needs `device.env` and
+`ca.der`. Do not share this folder; Git ignores it. The certificates are valid
+for 90 days. After that, run `dev_setup.py --force` and flash the device again,
+because the certificates and the secret are new. The key of the certificate
+authority is never saved, so nobody can make another certificate with it.
+
+`serve_local.py` listens on port 8443 and prints the addresses of this computer.
+Use the one from your Wi-Fi network on the device. Windows asks about the
+firewall at the first start. Allow private networks only.
+
+## Version 2
+
+`GET /api/v2/health` and `POST /api/v2/voice` follow `docs/PROTOCOL.md`. Both
+always need `X-Device-Secret`, also in development. If `DEVICE_SECRET` is missing
+or is not 32 to 128 visible ASCII characters, every version 2 request gets 401.
+
+The voice endpoint is a mock. It does not listen to the sound. It takes the next
+sentence from a list and answers with a melody. Change the list with
+`MOCK_SENTENCES="dance;wake up"`. One turn runs at a time. The upload must
+arrive within 30 seconds. The last 256 request IDs stay in memory, so run only
+one server process.
+
+To test a failure on the device, set `MOCK_FAULT` before the start:
+
+| Value | What happens |
+|---|---|
+| `slow` | The reply comes after 60 seconds |
+| `truncate` | The connection breaks after half of the sound |
+| `wrong_id` | The reply has another request ID |
+| `busy` | 429 |
+| `down` | 503 |
+
+## Version 1
+
 The health endpoint is `GET /health`. The versioned endpoints are
 `POST /api/v1/transcribe` and `/api/v1/voice` (multipart field `audio`),
 `POST /api/v1/chat` (JSON `{"message":"show my projects"}`), and
@@ -33,7 +77,7 @@ phrases map only to `return_idle`, `tell_time`, `dance`, `sleep`, or `wake`;
 unknown text yields `none`. The complete action allowlist is exactly `none`,
 `show_qr`, `return_idle`, `tell_time`, `dance`, `sleep`, and `wake`.
 
-Development is keyless. In production, set `APP_ENV=production` and configure
+Version 1 is keyless in development. In production, set `APP_ENV=production` and configure
 a private `DEVICE_SECRET`; app startup fails if it is missing. Every
 `/api/v1/` request must include that value in `X-Device-Secret`; comparison is
 constant-time. Serve production traffic only over HTTPS. `/health` remains
@@ -45,5 +89,5 @@ bounded memory-only multipart buffers and closed after processing; the mock
 never saves audio or logs transcripts. There are no outbound provider calls, so
 provider/network timeouts are not applicable.
 
-Interactive API documentation is available at `/docs`. Run focused tests with
-`py -m pytest`.
+Interactive API documentation is available at `/docs`. Run the tests with
+`py -m pytest` after you installed `requirements.txt` and `requirements-dev.txt`.

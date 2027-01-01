@@ -1,15 +1,23 @@
 """Minimal, deterministic FastAPI service for the Tick project."""
 
+import asyncio
 import hmac
 import os
+import re
+from collections import deque
+from collections.abc import Sequence
+from itertools import cycle
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette._utils import get_route_path
 from starlette.formparsers import MultiPartParser
+from starlette.requests import ClientDisconnect
 
+from .audio import MAX_WAV_BYTES, is_voice_wav, melody_wav
 from .intents import ACTION_ALLOWLIST, action_for_message, recognize_portfolio_intent
 
 Intent = Literal[
@@ -27,6 +35,16 @@ if not 1 <= MAX_UPLOAD_BYTES <= 25 * 1024 * 1024:
 _MAX_MULTIPART_OVERHEAD = 64 * 1024
 # Keep the bounded multipart body in memory instead of allowing temporary-file rollover.
 MultiPartParser.spool_max_size = 25 * 1024 * 1024 + _MAX_MULTIPART_OVERHEAD
+
+DEFAULT_MOCK_SENTENCES = (
+    "What is 17 plus 25?",
+    "Show my portfolio",
+    "Go to sleep",
+)
+MOCK_FAULTS = {"", "slow", "truncate", "wrong_id", "busy", "down"}
+SLOW_SECONDS = 60
+# A device that vanished during its upload must not hold the only turn forever.
+BODY_TIMEOUT_SECONDS = 30
 
 
 class StrictModel(BaseModel):
@@ -109,7 +127,7 @@ class UploadLimitMiddleware:
         self.max_request_bytes = max_bytes + _MAX_MULTIPART_OVERHEAD
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope["path"] not in {
+        if scope["type"] != "http" or get_route_path(scope) not in {
             "/api/v1/transcribe",
             "/api/v1/voice",
         }:
@@ -151,18 +169,20 @@ class UploadLimitMiddleware:
 
 
 class DeviceAuthMiddleware:
-    """Require the configured device secret on API routes in production."""
+    """Require the device secret: version 1 in production, version 2 always."""
 
     def __init__(self, app, environment: str, device_secret: str | None) -> None:
         self.app = app
         self.environment = environment
         self.device_secret = device_secret
+        self.v2_enabled = bool(re.fullmatch(r"[!-~]{32,128}", device_secret or ""))
 
     async def __call__(self, scope, receive, send) -> None:
-        if (
-            self.environment == "production"
-            and scope["type"] == "http"
-            and scope["path"].startswith("/api/v1/")
+        # What the router matches, also if the app is served under a prefix.
+        path = get_route_path(scope) if scope["type"] == "http" else ""
+        is_v2 = path.startswith("/api/v2/")
+        if is_v2 or (
+            self.environment == "production" and path.startswith("/api/v1/")
         ):
             supplied = next(
                 (
@@ -174,7 +194,7 @@ class DeviceAuthMiddleware:
             )
             expected = (self.device_secret or "").encode("utf-8")
             authenticated = hmac.compare_digest(supplied, expected)
-            if not authenticated:
+            if not authenticated or (is_v2 and not self.v2_enabled):
                 response = JSONResponse(
                     status_code=401,
                     content={"detail": "Device authentication required."},
@@ -184,6 +204,47 @@ class DeviceAuthMiddleware:
                 return
 
         await self.app(scope, receive, send)
+
+
+class DrainBeforeErrorMiddleware:
+    """Throw away the rest of a refused version 2 upload before the error is sent.
+
+    Closing a connection while the device still sends makes it lose the status.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or get_route_path(scope) != "/api/v2/voice":
+            await self.app(scope, receive, send)
+            return
+
+        deadline = asyncio.get_running_loop().time() + BODY_TIMEOUT_SECONDS
+        received = 0
+        finished = False
+
+        async def counted_receive():
+            nonlocal received, finished
+            message = await receive()
+            received += len(message.get("body", b""))
+            finished = not message.get("more_body", False)
+            return message
+
+        async def drain() -> None:
+            while not finished and received <= MAX_WAV_BYTES:
+                await counted_receive()
+
+        async def send_after_drain(message) -> None:
+            if message["type"] == "http.response.start" and message["status"] >= 400:
+                try:
+                    left = deadline - asyncio.get_running_loop().time()
+                    await asyncio.wait_for(drain(), max(left, 0))
+                except asyncio.TimeoutError:
+                    pass
+            await send(message)
+
+        await self.app(scope, counted_receive, send_after_drain)
 
 
 async def _consume_audio(audio: UploadFile, max_upload_bytes: int) -> None:
@@ -203,11 +264,54 @@ async def _consume_audio(audio: UploadFile, max_upload_bytes: int) -> None:
         await audio.close()
 
 
+async def _read_voice_body(request: Request) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_WAV_BYTES:
+            raise HTTPException(status_code=413, detail="Audio is too large.")
+    return bytes(body)
+
+
+async def _client_left_within(request: Request, seconds: float) -> bool:
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    try:
+        await asyncio.wait_for(wait_for_disconnect(), seconds)
+    except asyncio.TimeoutError:
+        return False
+    return True
+
+
+class _TruncatedResponse(Response):
+    """Promise the whole body but send half; the server then drops the connection."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            }
+        )
+        await send(
+            {
+                "type": "http.response.body",
+                "body": self.body[: len(self.body) // 2],
+                "more_body": True,
+            }
+        )
+
+
 def create_app(
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
     *,
     environment: str | None = None,
     device_secret: str | None = None,
+    mock_sentences: Sequence[str] | None = None,
+    mock_fault: str | None = None,
 ) -> FastAPI:
     if not 1 <= max_upload_bytes <= 25 * 1024 * 1024:
         raise ValueError("max_upload_bytes must be between 1 byte and 25 MiB")
@@ -224,6 +328,21 @@ def create_app(
     ):
         raise RuntimeError("DEVICE_SECRET is required when APP_ENV=production")
 
+    fault = os.getenv("MOCK_FAULT", "") if mock_fault is None else mock_fault
+    if fault not in MOCK_FAULTS:
+        raise RuntimeError("MOCK_FAULT is not a known fault")
+    if fault and app_environment == "production":
+        raise RuntimeError("MOCK_FAULT is not allowed when APP_ENV=production")
+    env_sentences = [
+        sentence.strip()
+        for sentence in os.getenv("MOCK_SENTENCES", "").split(";")
+        if sentence.strip()
+    ]
+    sentences = cycle(mock_sentences or env_sentences or DEFAULT_MOCK_SENTENCES)
+    # shortcut: one process only, share the lock and the IDs before adding workers.
+    turn_lock = asyncio.Lock()
+    recent_ids: deque[str] = deque(maxlen=256)
+
     application = FastAPI(title="Tick Mock API", version="0.1.0")
     application.add_middleware(
         UploadLimitMiddleware,
@@ -234,6 +353,8 @@ def create_app(
         environment=app_environment,
         device_secret=configured_secret,
     )
+    # Added last, so it is outermost and also covers the 401.
+    application.add_middleware(DrainBeforeErrorMiddleware)
 
     @application.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -268,6 +389,67 @@ def create_app(
             emotion="neutral",
             audio_url=None,
         )
+
+    @application.get("/api/v2/health", response_model=HealthResponse)
+    async def health_v2() -> HealthResponse:
+        return HealthResponse()
+
+    @application.post("/api/v2/voice")
+    async def voice_v2(request: Request) -> Response:
+        if request.headers.get("content-type", "").lower() != "audio/wav":
+            raise HTTPException(status_code=415, detail="audio/wav is required.")
+        content_length = request.headers.get("content-length")
+        if content_length is None:
+            raise HTTPException(status_code=411, detail="Content-Length is required.")
+        if not re.fullmatch(r"[0-9]{1,18}", content_length):
+            raise HTTPException(status_code=400, detail="Bad Content-Length.")
+        if int(content_length) > MAX_WAV_BYTES:
+            raise HTTPException(status_code=413, detail="Audio is too large.")
+        request_id = request.headers.get("x-request-id", "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", request_id):
+            raise HTTPException(status_code=400, detail="Bad X-Request-ID.")
+        if fault == "busy" or turn_lock.locked():
+            raise HTTPException(
+                status_code=429,
+                detail="Another turn is running.",
+                headers={"Retry-After": "1"},
+            )
+
+        async with turn_lock:
+            try:
+                body = await asyncio.wait_for(
+                    _read_voice_body(request), BODY_TIMEOUT_SECONDS
+                )
+            except (asyncio.TimeoutError, ClientDisconnect):
+                raise HTTPException(
+                    status_code=400, detail="The audio did not arrive."
+                ) from None
+            if len(body) != int(content_length) or not is_voice_wav(body):
+                raise HTTPException(status_code=400, detail="Not a valid WAV.")
+            if request_id in recent_ids:
+                raise HTTPException(
+                    status_code=409, detail="This X-Request-ID was already used."
+                )
+            recent_ids.append(request_id)
+
+            if fault == "down" or (
+                fault == "slow" and await _client_left_within(request, SLOW_SECONDS)
+            ):
+                raise HTTPException(status_code=503, detail="Service unavailable.")
+
+            action = action_for_message(next(sentences))
+            response_type = _TruncatedResponse if fault == "truncate" else Response
+            return response_type(
+                melody_wav(action),
+                media_type="audio/wav",
+                headers={
+                    "X-Request-ID": "wrong-id" if fault == "wrong_id" else request_id,
+                    "X-Action": action,
+                    "X-Emotion": "happy" if action == "show_qr" else "neutral",
+                    "X-Expires-In": "30",
+                    "X-Reply-Source": "mock",
+                },
+            )
 
     return application
 
