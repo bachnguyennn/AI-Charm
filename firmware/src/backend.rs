@@ -1,8 +1,9 @@
 //! Talks to the backend over HTTPS, as described in `docs/PROTOCOL.md`.
 
+use crate::net::News;
 use crate::protocol::{
-    MAX_HEAD, Reply, TurnError, WAV_HEADER, read_health, read_reply, request_id, time_answer,
-    time_question, unix_time, wav_header,
+    MAX_HEAD, Part, ReplyReader, TurnError, WAV_HEADER, read_health, read_reply, request_id,
+    time_answer, time_question, unix_time, wav_header,
 };
 use crate::voice::Recording;
 use alloc::vec;
@@ -38,6 +39,19 @@ pub struct Backend {
 
 include!(concat!(env!("OUT_DIR"), "/backend.rs"));
 
+impl Backend {
+    /// In the home network there is a name that only the certificate knows. Any other
+    /// server is in the cloud, where it sleeps when nobody needs it.
+    pub fn is_cloud(&self) -> bool {
+        !self.name.to_bytes().ends_with(b".local")
+    }
+
+    /// Time for a server in the cloud to wake up first.
+    fn wake_time(&self) -> Duration {
+        Duration::from_secs(if self.is_cloud() { 30 } else { 0 })
+    }
+}
+
 const HEALTH_TIME: Duration = Duration::from_secs(15);
 /// For finding the server, reaching it, and checking its certificate. It usually takes
 /// 0.6 seconds. A computer that is off often does not answer at all.
@@ -45,6 +59,7 @@ const CONNECT_TIME: Duration = Duration::from_secs(10);
 /// For a whole turn, from the connection to the last sample.
 const TURN_TIME: Duration = Duration::from_secs(30);
 const SOCKET_BYTES: usize = 8 * 1024;
+const READ_BYTES: usize = 2 * 1024;
 const TIME_SERVERS: [&str; 2] = ["time.cloudflare.com", "pool.ntp.org"];
 
 /// Unix time at the start of the board, or 0 if unknown. Good until 2106.
@@ -74,7 +89,8 @@ impl Client {
         if now().is_none() {
             self.ask_for_time().await?;
         }
-        self.connect(server, HEALTH_TIME, core::future::pending(), async |session| {
+        let limit = HEALTH_TIME + self.backend.wake_time();
+        self.connect(server, limit, core::future::pending(), async |session| {
             let backend = self.backend;
             let mut head = String::<512>::new();
             write!(
@@ -92,22 +108,26 @@ impl Client {
         .await
     }
 
-    /// Sends the recording and replaces it with the sound of the reply. Stops when
-    /// `cancelled` is ready. Also returns when the reply arrived.
+    /// Sends the recording, and then tells everything that arrives. `give_back` gets
+    /// the memory as soon as it is not needed here any more. Stops when `cancelled` is
+    /// ready.
     pub async fn ask(
         &self,
         server: Option<Ipv4Addr>,
-        recording: &mut Recording<'static>,
+        recording: &mut Option<Recording<'static>>,
+        give_back: impl Fn(&mut Option<Recording<'static>>),
+        tell: impl AsyncFn(News),
         cancelled: impl Future<Output = ()>,
-    ) -> Result<(Reply, Instant), TurnError> {
+    ) -> Result<(), TurnError> {
         let id = request_id(random());
-        self.connect(server, TURN_TIME, cancelled, async |session| {
+        let limit = TURN_TIME + self.backend.wake_time();
+        self.connect(server, limit, cancelled, async |session| {
             let started = Instant::now();
-            let samples = recording.samples();
+            let samples = recording.as_ref().map_or(&[][..], Recording::samples);
             let mut head = String::<768>::new();
             write!(
                 head,
-                "POST /api/v2/voice HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nX-Request-ID: {id}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "POST /api/v3/voice HTTP/1.1\r\nHost: {}\r\nX-Device-Secret: {}\r\nX-Request-ID: {id}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 self.backend.name.to_str().unwrap_or_default(),
                 self.backend.secret,
                 WAV_HEADER + samples.len() * 2
@@ -119,28 +139,40 @@ impl Client {
             session.write_all(unsafe { samples.align_to().1 }).await?;
             session.flush().await?;
             info!("Sent {} samples in {} ms", samples.len(), started.elapsed().as_millis());
+            give_back(recording);
 
             let mut head = Vec::new();
             let (start, reply) = read_start(session, &mut head, |head| read_reply(head, &id)).await?;
-            let arrived = Instant::now();
             info!("{reply:?} after {} ms", started.elapsed().as_millis());
+            tell(News::Reply(reply, Instant::now())).await;
 
-            // The first part of the file can already be in `head`.
+            // The first sentences can already be in `head`.
             let mut early = &head[start..];
-            let mut wav = [0; WAV_HEADER];
-            read_all(session, &mut early, &mut wav).await?;
-            if wav != wav_header(reply.samples) {
-                return Err(TurnError::Invalid);
+            let mut reader = ReplyReader::default();
+            let mut bytes = vec![0; READ_BYTES];
+            let mut count = 0;
+            loop {
+                let mut arrived = if early.is_empty() {
+                    &bytes[..count]
+                } else {
+                    core::mem::take(&mut early)
+                };
+                while let Some(part) = reader.next(&mut arrived)? {
+                    match part {
+                        Part::Sound { samples, ends_sentence } => {
+                            tell(News::Sound(samples)).await;
+                            if ends_sentence {
+                                tell(News::SentenceEnd).await;
+                            }
+                        }
+                        Part::End => return Ok(()),
+                    }
+                }
+                count = session.read(&mut bytes).await?;
+                if count == 0 {
+                    return Err(TurnError::Invalid); // cut short
+                }
             }
-            let memory = recording.begin_reply(reply.samples);
-            // SAFETY: any two bytes are a valid sample.
-            read_all(session, &mut early, unsafe { memory.align_to_mut().1 }).await?;
-            if !early.is_empty() {
-                return Err(TurnError::Invalid);
-            }
-            recording.end_reply(reply.samples);
-            info!("Reply complete after {} ms", started.elapsed().as_millis());
-            Ok((reply, arrived))
         })
         .await
     }
@@ -287,25 +319,6 @@ async fn read_start<T>(
             return Err(TurnError::Invalid);
         }
     }
-}
-
-/// Fills `target` completely, first from `early`.
-async fn read_all(
-    session: &mut Session<'_, &mut TcpSocket<'_>>,
-    early: &mut &[u8],
-    target: &mut [u8],
-) -> Result<(), TurnError> {
-    let (first, rest) = early.split_at(early.len().min(target.len()));
-    target[..first.len()].copy_from_slice(first);
-    *early = rest;
-    let mut at = first.len();
-    while at < target.len() {
-        match session.read(&mut target[at..]).await? {
-            0 => return Err(TurnError::Invalid), // cut short
-            count => at += count,
-        }
-    }
-    Ok(())
 }
 
 /// mbedTLS was built without a clock, so it checks everything except the dates.

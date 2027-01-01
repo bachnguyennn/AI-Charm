@@ -76,7 +76,7 @@ use lcd::{Area, FULL_SCREEN, HEIGHT, Lcd, TRANSFER_BYTES, WIDTH};
 use log::{error, info, warn};
 use mic::Mic;
 use motion::{Animator, Input};
-use net::{Answer, Command, Question, Screen};
+use net::{Answer, Command, News, Question, Screen};
 use painter::{Painter, outgoing};
 use protocol::{Action, TurnError};
 use qr::{EMPTY_QR_STORAGE, draw_qr_code, encode_portfolio_qr, encode_qr};
@@ -105,8 +105,8 @@ const LISTEN_TIME: Time = Time::from_secs(16);
 /// Tick thinks for at least this long before it answers.
 const THINK_TIME: Time = Time::from_millis(600);
 const ERROR_TIME: Time = Time::from_secs(2);
-/// Longer than the network takes to give up.
-const ANSWER_TIME: Time = Time::from_secs(35);
+/// Longer than the network takes to give up, also for a server that must wake up.
+const ANSWER_TIME: Time = Time::from_secs(125);
 const SETUP_TIME: Time = Time::from_secs(6 * 60);
 /// After a code is closed, no double tap counts for this time.
 const REOPEN_TIME: Time = Time::from_secs(1);
@@ -310,10 +310,15 @@ fn main() -> ! {
         dma_tx_stream_buffer!(speaker::BUFFER_BYTES, speaker::CHUNK_BYTES),
     );
     let mut recording = Recording::new(voice_memory);
-    // While the network has the recording, `recording` is empty and has no memory.
+    // From the question to the end of its turn in the network. At first `recording` is
+    // empty then and has no memory, and later it fills with the reply.
     let mut is_away = false;
     let mut turn = 0u32;
+    // Somebody still wants to hear this turn.
     let mut is_waiting = false;
+    let mut has_failed_reply = false;
+    // Until then the sound of a reply must begin.
+    let mut reply_ends = embassy_time::Instant::MIN;
     let mut action = Action::None;
     // The face right after Tick has spoken.
     let mut mood = Expression::Happy;
@@ -484,6 +489,7 @@ fn main() -> ! {
             audio_report_start = Instant::now();
             if mic.is_running() {
                 info!("Microphone on");
+                net::WANTED.signal(embassy_time::Instant::now());
             } else {
                 let event = CharmEvent::AudioFailed;
                 change(&mut state, &mut state_started_at, event, now);
@@ -522,51 +528,89 @@ fn main() -> ! {
             loudness = Loudness::default();
         }
 
-        if is_waiting && state != CharmState::Thinking {
+        if is_waiting && !matches!(state, CharmState::Thinking | CharmState::Speaking) {
             is_waiting = false;
             net::CANCELLED.signal(turn);
         }
-        if let Ok(answer) = net::ANSWERS.try_receive() {
-            let Answer {
-                turn: answered,
-                recording: returned,
-                result,
-            } = answer;
-            recording = returned;
-            is_away = false;
-            if !is_waiting || answered != turn {
-                // Nobody waits for it any more. Without this, a new turn could send it.
-                recording.clear();
-            } else {
-                is_waiting = false;
-                action = Action::None;
-                let event = match result {
-                    Ok((reply, arrived))
-                        if arrived.elapsed().as_millis() < reply.expires_in.as_millis() as u64 =>
-                    {
-                        if reply.is_mock {
-                            info!("This is a test reply, not a real answer");
+        while let Ok(Answer { turn: of, news }) = net::ANSWERS.try_receive() {
+            // Otherwise nobody waits for it any more.
+            let is_wanted = is_waiting && of == turn;
+            let event = match news {
+                News::Memory(memory) => {
+                    recording = memory;
+                    // The question is sent. Without this, it could be sent again.
+                    recording.clear();
+                    None
+                }
+                News::End(result) => {
+                    is_away = false;
+                    if !is_wanted {
+                        continue;
+                    }
+                    is_waiting = false;
+                    playback.close();
+                    match result {
+                        Ok(())
+                            if state == CharmState::Thinking
+                                && embassy_time::Instant::now() >= reply_ends =>
+                        {
+                            Some(CharmEvent::AudioFailed)
                         }
-                        action = reply.action;
-                        mood = match reply.mood {
-                            Expression::Idle => Expression::Happy,
-                            mood => mood,
-                        };
-                        playback = Playback::new(reply.samples, recording.reply_gain());
-                        if reply.samples == 0 {
-                            finished(action)
-                        } else if speaker.start(|block| playback.fill(recording.samples(), block)) {
-                            CharmEvent::ResponseReceived
+                        Ok(()) if state == CharmState::Thinking => Some(finished(action)),
+                        Ok(()) => None,
+                        Err(_) if state == CharmState::Speaking => {
+                            has_failed_reply = true;
+                            None
+                        }
+                        Err(TurnError::Offline | TurnError::Connection) => {
+                            Some(CharmEvent::Offline)
+                        }
+                        Err(_) => Some(CharmEvent::AudioFailed),
+                    }
+                }
+                _ if !is_wanted => None,
+                News::Reply(reply, arrived) => {
+                    if reply.is_mock {
+                        info!("This is a test reply, not a real answer");
+                    }
+                    action = reply.action;
+                    mood = match reply.mood {
+                        Expression::Idle => Expression::Happy,
+                        mood => mood,
+                    };
+                    let time = embassy_time::Duration::from_secs(reply.expires_in.as_secs());
+                    reply_ends = arrived + time;
+                    None
+                }
+                News::Sound(samples) => {
+                    recording.push_reply(&samples);
+                    None
+                }
+                News::SentenceEnd => {
+                    let (len, gain) = (recording.samples().len(), recording.reply_gain());
+                    if speaker.is_running() {
+                        playback.extend(len, gain);
+                        None
+                    } else if embassy_time::Instant::now() >= reply_ends {
+                        Some(CharmEvent::AudioFailed)
+                    } else {
+                        playback = Playback::open(len, gain);
+                        if speaker.start(|block| playback.fill(recording.samples(), block)) {
+                            Some(CharmEvent::ResponseReceived)
                         } else {
-                            CharmEvent::AudioFailed
+                            Some(CharmEvent::AudioFailed)
                         }
                     }
-                    Ok(_) => CharmEvent::AudioFailed,
-                    Err(TurnError::Offline | TurnError::Connection) => CharmEvent::Offline,
-                    Err(_) => CharmEvent::AudioFailed,
-                };
-                was_sent_to_sleep = event == CharmEvent::AudioFinished && action == Action::Sleep;
-                change(&mut state, &mut state_started_at, event, now);
+                }
+            };
+            if let Some(event) = event {
+                let is_changed = change(&mut state, &mut state_started_at, event, now);
+                was_sent_to_sleep =
+                    is_changed && event == CharmEvent::AudioFinished && action == Action::Sleep;
+                if state != CharmState::Speaking && is_waiting {
+                    is_waiting = false;
+                    net::CANCELLED.signal(turn);
+                }
             }
         }
         if BACKEND.is_some() && state == CharmState::Thinking && !is_waiting && !is_away {
@@ -576,6 +620,7 @@ fn main() -> ! {
                 change(&mut state, &mut state_started_at, event, now);
             } else {
                 turn = turn.wrapping_add(1);
+                (action, has_failed_reply) = (Action::None, false);
                 let recording = core::mem::replace(&mut recording, Recording::new(&mut []));
                 is_away = true;
                 is_waiting = true;
@@ -616,29 +661,34 @@ fn main() -> ! {
             let stats = speaker.poll(|block| playback.fill(recording.samples(), block));
             (spoken, round) = playback.mouth(recording.samples(), stats.played, frame_seconds);
             let expected = playback.total() as u64 * 1000 / u64::from(SAMPLE_RATE);
-            let is_done = stats.played >= playback.total();
+            let is_done = playback.is_over(stats.played);
             let has_failed =
                 !is_done && (stats.failed || stats.elapsed().as_millis() > expected + 1000);
             if is_done || has_failed {
                 speaker.stop();
                 let time = stats.elapsed().as_micros();
                 info!(
-                    "Played {} samples in {} ms, {} Hz; speaker work avg {} us, max {} us per frame; speaker on {} ms after the finger",
+                    "Played {} samples in {} ms, {} Hz; speaker work avg {} us, max {} us per frame; speaker on {} ms after the finger; {} ms of waiting between sentences",
                     stats.played,
                     time / 1000,
                     stats.played as u64 * 1_000_000 / time.max(1),
                     stats.busy.as_micros() / u64::from(stats.polls.max(1)),
                     stats.slowest.as_micros(),
-                    (released_at.elapsed().as_micros().saturating_sub(time)) / 1000
+                    (released_at.elapsed().as_micros().saturating_sub(time)) / 1000,
+                    playback.paused() * 1000 / SAMPLE_RATE as usize
                 );
                 let event = if has_failed {
                     error!("The sound had a gap or took too long");
+                    CharmEvent::AudioFailed
+                } else if has_failed_reply {
+                    // The sentences before were whole, but this must not look finished.
                     CharmEvent::AudioFailed
                 } else {
                     finished(action)
                 };
                 let is_changed = change(&mut state, &mut state_started_at, event, now);
-                was_sent_to_sleep = is_changed && !has_failed && action == Action::Sleep;
+                was_sent_to_sleep =
+                    is_changed && event == CharmEvent::AudioFinished && action == Action::Sleep;
                 action = Action::None;
             }
         }

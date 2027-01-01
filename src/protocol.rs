@@ -5,7 +5,7 @@ use crate::face::Expression;
 use crate::voice::{MAX_SAMPLES, SAMPLE_RATE};
 use core::fmt::Write;
 use core::time::Duration;
-use heapless::String;
+use heapless::{String, Vec};
 
 pub const WAV_HEADER: usize = 44;
 /// The start of a response with its headers must fit in this many bytes.
@@ -62,7 +62,6 @@ pub enum Action {
 /// A checked reply, without its sound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reply {
-    pub samples: usize,
     pub action: Action,
     /// Only changes the face.
     pub mood: Expression,
@@ -91,11 +90,11 @@ pub enum TurnError {
 type Headers<'h, 'b> = &'h [httparse::Header<'b>];
 
 /// Reads the start of a response. `None` means that more bytes are needed. Otherwise
-/// returns the length of the headers, the length of the body, and the headers.
+/// returns the length of the headers, and the headers.
 fn read_head<'h, 'b>(
     head: &'b [u8],
     headers: &'h mut [httparse::Header<'b>],
-) -> Result<Option<(usize, usize, Headers<'h, 'b>)>, TurnError> {
+) -> Result<Option<(usize, Headers<'h, 'b>)>, TurnError> {
     let mut response = httparse::Response::new(headers);
     let length = match response.parse(head) {
         Ok(httparse::Status::Complete(length)) => length,
@@ -108,15 +107,7 @@ fn read_head<'h, 'b>(
         401 => return Err(TurnError::Unauthorized),
         status => return Err(TurnError::Refused(status)),
     }
-    let headers = &*response.headers;
-    if headers
-        .iter()
-        .any(|header| header.name.eq_ignore_ascii_case("Transfer-Encoding"))
-    {
-        return Err(TurnError::Invalid);
-    }
-    let body = number(only(headers, "Content-Length")?)? as usize;
-    Ok(Some((length, body, headers)))
+    Ok(Some((length, &*response.headers)))
 }
 
 /// Reads the start of a health response, which is good if there is no error. Its body
@@ -127,22 +118,23 @@ pub fn read_health(head: &[u8]) -> Result<Option<()>, TurnError> {
 }
 
 /// Reads the start of a voice response, and checks that it belongs to `id`. `None`
-/// means that more bytes are needed. Also returns where the WAV file begins.
+/// means that more bytes are needed. Also returns where the sentences begin.
 pub fn read_reply(head: &[u8], id: &str) -> Result<Option<(usize, Reply)>, TurnError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-    let Some((length, body, headers)) = read_head(head, &mut headers)? else {
+    let Some((length, headers)) = read_head(head, &mut headers)? else {
         return Ok(None);
     };
-    let sound = body.checked_sub(WAV_HEADER).ok_or(TurnError::Invalid)?;
+    // Nobody knows the length of the sound yet, so there can be no Content-Length.
     if only(headers, "X-Request-ID")? != id
-        || only(headers, "Content-Type")? != "audio/wav"
-        || !sound.is_multiple_of(2)
-        || sound / 2 > MAX_SAMPLES
+        || only(headers, "Content-Type")? != "application/vnd.bmo.sentences"
+        || !only(headers, "Transfer-Encoding")?.eq_ignore_ascii_case("chunked")
+        || headers
+            .iter()
+            .any(|header| header.name.eq_ignore_ascii_case("Content-Length"))
     {
         return Err(TurnError::Invalid);
     }
     let reply = Reply {
-        samples: sound / 2,
         action: match only(headers, "X-Action")? {
             "show_qr" => Action::ShowQr,
             "sleep" => Action::Sleep,
@@ -167,6 +159,135 @@ pub fn read_reply(head: &[u8], id: &str) -> Result<Option<(usize, Reply)>, TurnE
         },
     };
     Ok(Some((length, reply)))
+}
+
+/// Samples that travel together between the two cores.
+pub const PIECE: usize = 512;
+
+#[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // there is no heap here
+pub enum Part {
+    /// Some of the sound. A sentence may be played once its last piece is here.
+    Sound {
+        samples: Vec<i16, PIECE>,
+        ends_sentence: bool,
+    },
+    /// The reply is complete. Without this it was cut short.
+    End,
+}
+
+/// Takes the body of a reply apart while it arrives: for each sentence the number of
+/// samples in four bytes, then the samples. Zero samples mean the end.
+#[derive(Default)]
+pub struct ReplyReader {
+    chunks: Chunks,
+    count: Vec<u8, 4>,
+    /// Samples that this sentence still needs.
+    left: usize,
+    total: usize,
+    first_half: Option<u8>,
+    piece: Vec<i16, PIECE>,
+    /// The zero was there, but the body must also end here.
+    has_end: bool,
+}
+
+impl ReplyReader {
+    /// Call it until it returns `None`, then again with more bytes.
+    pub fn next(&mut self, bytes: &mut &[u8]) -> Result<Option<Part>, TurnError> {
+        while let Some(byte) = self.chunks.next(bytes)? {
+            if self.has_end {
+                return Err(TurnError::Invalid);
+            }
+            if self.left == 0 {
+                let _ = self.count.push(byte); // there is space
+                let Ok(count) = self.count.as_slice().try_into() else {
+                    continue;
+                };
+                self.count.clear();
+                self.left = u32::from_le_bytes(count) as usize;
+                self.has_end = self.left == 0;
+                self.total = self.total.saturating_add(self.left);
+                if self.total > MAX_SAMPLES {
+                    return Err(TurnError::Invalid);
+                }
+            } else if let Some(first) = self.first_half.take() {
+                let _ = self.piece.push(i16::from_le_bytes([first, byte])); // never full
+                self.left -= 1;
+                if self.left == 0 || self.piece.is_full() {
+                    return Ok(Some(Part::Sound {
+                        samples: core::mem::take(&mut self.piece),
+                        ends_sentence: self.left == 0,
+                    }));
+                }
+            } else {
+                self.first_half = Some(byte);
+            }
+        }
+        match (self.chunks.state == Chunk::Over, self.has_end) {
+            (true, true) => Ok(Some(Part::End)),
+            (true, false) => Err(TurnError::Invalid),
+            (false, _) => Ok(None),
+        }
+    }
+}
+
+/// Removes what HTTP adds to a body without a known length.
+#[derive(Default)]
+struct Chunks {
+    state: Chunk,
+    /// Bytes that this chunk still has.
+    left: usize,
+}
+
+#[derive(Default, PartialEq)]
+enum Chunk {
+    #[default]
+    FirstDigit,
+    Digits,
+    LineFeed,
+    Data,
+    DataReturn,
+    DataLineFeed,
+    /// After the empty chunk at the end.
+    LastReturn,
+    LastLineFeed,
+    Over,
+}
+
+impl Chunks {
+    fn next(&mut self, bytes: &mut &[u8]) -> Result<Option<u8>, TurnError> {
+        while self.state != Chunk::Over
+            && let Some((&byte, rest)) = bytes.split_first()
+        {
+            *bytes = rest;
+            self.state = match (&self.state, byte) {
+                (Chunk::Digits, b'\r') => Chunk::LineFeed,
+                (Chunk::FirstDigit | Chunk::Digits, _) => {
+                    let digit = char::from(byte).to_digit(16).ok_or(TurnError::Invalid)?;
+                    self.left = self.left * 16 + digit as usize;
+                    if self.left > 2 * MAX_SAMPLES + 1024 {
+                        return Err(TurnError::Invalid);
+                    }
+                    Chunk::Digits
+                }
+                (Chunk::LineFeed, b'\n') if self.left > 0 => Chunk::Data,
+                (Chunk::LineFeed, b'\n') => Chunk::LastReturn,
+                (Chunk::LastReturn, b'\r') => Chunk::LastLineFeed,
+                (Chunk::LastLineFeed, b'\n') => Chunk::Over,
+                (Chunk::Data, _) => {
+                    self.left -= 1;
+                    if self.left == 0 {
+                        self.state = Chunk::DataReturn;
+                    }
+                    return Ok(Some(byte));
+                }
+                (Chunk::DataReturn, b'\r') => Chunk::DataLineFeed,
+                (Chunk::DataLineFeed, b'\n') => Chunk::FirstDigit,
+                _ => return Err(TurnError::Invalid),
+            };
+        }
+        Ok(None)
+    }
 }
 
 /// The value of a header that must be there exactly once.
@@ -236,6 +357,7 @@ pub fn time_answer(packet: &[u8], nonce: [u8; 8]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     #[test]
     fn dates_become_unix_time() {
@@ -271,7 +393,8 @@ mod tests {
     }
 
     const ID: &str = "00000001000000020000000300000004";
-    const GOOD: &str = "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: 104\r\n\
+    const GOOD: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.bmo.sentences\r\n\
+        transfer-encoding: chunked\r\n\
         x-request-id: 00000001000000020000000300000004\r\nx-action: show_qr\r\n\
         x-emotion: happy\r\nx-expires-in: 30\r\nx-reply-source: mock\r\n\r\n";
 
@@ -302,7 +425,6 @@ mod tests {
         assert_eq!(
             reply,
             Reply {
-                samples: 30,
                 action: Action::ShowQr,
                 mood: Expression::Happy,
                 expires_in: Duration::from_secs(30),
@@ -325,23 +447,14 @@ mod tests {
     fn a_reply_that_breaks_the_protocol_is_refused() {
         for (old, new) in [
             ("00000004\r\n", "00000005\r\n"),
-            ("audio/wav", "audio/mpeg"),
-            ("content-length: 104", "content-length: 105"), // half a sample
-            ("content-length: 104", "content-length: 43"),
-            ("content-length: 104", "content-length: 480046"),
-            ("content-length: 104", "content-length: +104"),
+            ("application/vnd.bmo.sentences", "audio/wav"),
+            ("transfer-encoding: chunked\r\n", ""),
+            ("chunked", "gzip"),
+            ("chunked", "chunked\r\ntransfer-encoding: chunked"),
+            ("chunked", "chunked\r\ncontent-length: 104"),
             (
-                "content-length: 104",
-                "content-length: 99999999999999999999",
-            ),
-            ("content-length: 104\r\n", ""),
-            (
-                "content-length: 104",
-                "content-length: 104\r\ncontent-length: 104",
-            ),
-            (
-                "content-length: 104",
-                "content-length: 104\r\ntransfer-encoding: chunked",
+                "chunked",
+                "chunked\r\ncontent-length: 104\r\ncontent-length: 104",
             ),
             ("show_qr", "format_disk"),
             ("happy", "angry"),
@@ -386,6 +499,107 @@ mod tests {
             let head = GOOD.replace("show_qr", action);
             let (_, reply) = read_reply(head.as_bytes(), ID).unwrap().unwrap();
             assert_eq!(reply.action, Action::None);
+        }
+    }
+
+    /// A body with these sentences, in HTTP chunks of `size` bytes.
+    fn body(sentences: &[usize], is_complete: bool, size: usize) -> Vec<u8> {
+        let mut plain = Vec::new();
+        let mut value = 0i16;
+        for count in sentences {
+            plain.extend((*count as u32).to_le_bytes());
+            for _ in 0..*count {
+                value = value.wrapping_add(257);
+                plain.extend(value.to_le_bytes());
+            }
+        }
+        if is_complete {
+            plain.extend([0; 4]);
+        }
+        let mut body = Vec::new();
+        for chunk in plain.chunks(size) {
+            body.extend(format!("{:x}\r\n", chunk.len()).bytes());
+            body.extend(chunk);
+            body.extend(b"\r\n");
+        }
+        body.extend(b"0\r\n\r\n");
+        body
+    }
+
+    /// The sentences, read `step` bytes at a time, and whether the end was there.
+    fn read_body(body: &[u8], step: usize) -> Result<(Vec<Vec<i16>>, bool), TurnError> {
+        let mut reader = ReplyReader::default();
+        let (mut sentences, mut sentence) = (Vec::new(), Vec::new());
+        for mut bytes in body.chunks(step) {
+            while let Some(part) = reader.next(&mut bytes)? {
+                match part {
+                    Part::Sound {
+                        samples,
+                        ends_sentence,
+                    } => {
+                        sentence.extend(samples);
+                        if ends_sentence {
+                            sentences.push(core::mem::take(&mut sentence));
+                        }
+                    }
+                    Part::End => return Ok((sentences, true)),
+                }
+            }
+        }
+        Ok((sentences, false))
+    }
+
+    #[test]
+    fn sentences_are_read_however_the_network_cuts_them() {
+        let lengths = [1, 511, 512, 1_500];
+        for size in [1, 3, 1_000, 100_000] {
+            let body = body(&lengths, true, size);
+            for step in [1, 7, 1_024, 1_000_000] {
+                let (sentences, is_complete) = read_body(&body, step).unwrap();
+                let found: Vec<_> = sentences.iter().map(|sentence| sentence.len()).collect();
+                assert!(is_complete && found == lengths, "{size} {step}");
+                let sound = sentences.concat();
+                assert!(
+                    sound
+                        .windows(2)
+                        .all(|two| two[1] == two[0].wrapping_add(257))
+                );
+            }
+        }
+        assert_eq!(read_body(&body(&[], true, 9), 5), Ok((vec![], true)));
+    }
+
+    #[test]
+    fn a_body_that_breaks_the_protocol_is_refused() {
+        // The server stopped in the middle, or in an orderly way without the end.
+        assert_eq!(
+            read_body(&body(&[9], false, 50), 8),
+            Err(TurnError::Invalid)
+        );
+        assert_eq!(
+            read_body(&body(&[9], true, 50)[..20], 8),
+            Ok((vec![], false))
+        );
+        // Only the last byte makes it complete, and nothing may follow the zero.
+        let whole = body(&[9], true, 50);
+        for cut in 1..whole.len() {
+            assert!(!read_body(&whole[..cut], 8).is_ok_and(|(_, is_complete)| is_complete));
+        }
+        let extra = b"5\r\n\0\0\0\0\0\r\n0\r\n\r\n";
+        assert_eq!(read_body(extra, 8), Err(TurnError::Invalid));
+        let most = body(&[MAX_SAMPLES - 1, 1], true, 60_000);
+        assert!(read_body(&most, 4_096).unwrap().1);
+        let more = body(&[MAX_SAMPLES, 1], true, 60_000);
+        assert_eq!(read_body(&more, 4_096), Err(TurnError::Invalid));
+        for body in [
+            "\r\n",
+            "4;x=1\r\n",
+            "-4\r\n",
+            "4\n",
+            "4\r\n\0\0\0\x01zz",
+            "ffffffffffffffffff\r\n",
+        ] {
+            assert_eq!(read_body(body.as_bytes(), 3), Err(TurnError::Invalid));
         }
     }
 }

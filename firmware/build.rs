@@ -6,27 +6,31 @@ use std::{
 
 /// Written by `backend/dev_setup.py`, and never in Git.
 const FOLDER: &str = "../backend/.local";
+/// Another file in that folder, such as `cloud.env`, builds for another server.
+const SETTINGS: &str = "BMO_SETTINGS";
 
 fn main() {
     println!("cargo:rustc-link-arg=-Tlinkall.x");
-    println!("cargo:rerun-if-changed={FOLDER}/device.env");
-    println!("cargo:rerun-if-changed={FOLDER}/ca.der");
+    println!("cargo:rerun-if-env-changed={SETTINGS}");
 
     let backend = match env::var_os("CARGO_FEATURE_ECHO") {
         None => {
             // Never fall back to repeating: a recording must not pass for an answer.
-            let settings = fs::read_to_string(format!("{FOLDER}/device.env"))
+            let file = env::var(SETTINGS).unwrap_or("device.env".to_owned());
+            println!("cargo:rerun-if-changed={FOLDER}/{file}");
+            let settings = fs::read_to_string(format!("{FOLDER}/{file}"))
                 .expect("no backend: run backend/dev_setup.py, or build with --features echo");
             let get = |name: &str| {
                 settings
                     .lines()
                     .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-                    .unwrap_or_else(|| panic!("{name} is missing in device.env"))
+                    .unwrap_or_else(|| panic!("{name} is missing in {file}"))
             };
             let ca = Path::new(FOLDER)
                 .join(get("BMO_CA_FILE"))
                 .canonicalize()
                 .expect("the CA file is missing");
+            println!("cargo:rerun-if-changed={}", ca.display());
             let port: u16 = get("BMO_SERVER_PORT").parse().expect("bad port");
             format!(
                 "Some(Backend {{ name: c{:?}, port: {port}, secret: {:?}, ca: include_bytes!({ca:?}) }})",

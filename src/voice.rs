@@ -98,19 +98,15 @@ impl<'a> Recording<'a> {
         self.loudest.peak = self.loudest.peak.max(loudness.peak);
     }
 
-    /// Memory for a reply with this many samples, in place of the recording. It does
-    /// not count until `end_reply`, so that a reply that is cut short is never played.
-    pub fn begin_reply(&mut self, samples: usize) -> &mut [i16] {
-        self.clear();
-        let samples = samples.min(self.memory.len());
-        self.used = self.used.max(samples);
-        &mut self.memory[..samples]
-    }
-
-    pub fn end_reply(&mut self, samples: usize) {
-        self.len = samples.min(self.used);
-        let samples = self.samples().iter();
-        self.loudest = measure(samples.map(|sample| f32::from(*sample) / 32_768.0));
+    /// Adds a piece of a reply, as much as still fits.
+    pub fn push_reply(&mut self, samples: &[i16]) {
+        let count = samples.len().min(self.memory.len() - self.len);
+        self.memory[self.len..][..count].copy_from_slice(&samples[..count]);
+        self.len += count;
+        self.used = self.used.max(self.len);
+        let peak = samples.iter().map(|sample| sample.unsigned_abs()).max();
+        let peak = f32::from(peak.unwrap_or(0)) / 32_768.0;
+        self.loudest.peak = self.loudest.peak.max(peak);
     }
 
     pub fn is_full(&self) -> bool {
@@ -156,6 +152,13 @@ pub struct Playback {
     len: usize,
     gain: f32,
     next: usize,
+    /// More sound can come. Until then there is silence.
+    is_open: bool,
+    /// Silent samples in the pauses so far, and how many of them before the last pause.
+    paused: usize,
+    paused_before: usize,
+    /// Where the last pause began, counted with the silence of the earlier ones.
+    pause_at: usize,
     voice: f32,
     round: f32,
 }
@@ -167,19 +170,51 @@ impl Playback {
             len,
             gain,
             next: 0,
+            is_open: false,
+            paused: 0,
+            paused_before: 0,
+            pause_at: 0,
             voice: 0.0,
             round: 0.0,
         }
+    }
+
+    /// Plays the first `len` samples while the rest still arrives.
+    pub fn open(len: usize, gain: f32) -> Self {
+        Self {
+            is_open: true,
+            ..Self::new(len, gain)
+        }
+    }
+
+    /// Another sentence is there, so now `len` samples can be played.
+    pub fn extend(&mut self, len: usize, gain: f32) {
+        if self.is_open {
+            (self.len, self.gain) = (len, gain);
+        }
+    }
+
+    /// Nothing more will come.
+    pub fn close(&mut self) {
+        self.is_open = false;
     }
 
     /// Writes the next part of the sound. After the end it writes silence.
     pub fn fill(&mut self, samples: &[i16], block: &mut [i16]) {
         for slot in block {
             *slot = match self.next.checked_sub(LEAD) {
-                Some(at) if at < self.len => {
-                    let edge = (at + 1).min(self.len - at).min(FADE);
-                    let fade = edge as f32 / FADE as f32;
+                Some(time) if time - self.paused < self.len => {
+                    let at = time - self.paused;
+                    let end = if self.is_open { FADE } else { self.len - at };
+                    let fade = (at + 1).min(end).min(FADE) as f32 / FADE as f32;
                     to_pcm(f32::from(samples[at]) / 32_768.0 * self.gain * fade)
+                }
+                Some(time) if self.is_open => {
+                    if time != self.pause_at + self.paused - self.paused_before {
+                        (self.pause_at, self.paused_before) = (time, self.paused);
+                    }
+                    self.paused += 1;
+                    0
                 }
                 _ => 0,
             };
@@ -189,20 +224,44 @@ impl Playback {
 
     /// Fades out from the next sample on.
     pub fn cancel(&mut self) {
-        self.len = self.len.min(self.next.saturating_sub(LEAD) + FADE);
+        let at = self.next.saturating_sub(LEAD + self.paused);
+        self.len = self.len.min(at + FADE);
+        self.is_open = false;
     }
 
-    /// Everything that will be played, with the silence before and after.
+    /// Everything that will be played so far, with all the silence.
     pub fn total(&self) -> usize {
-        LEAD + self.len + TAIL
+        LEAD + self.paused + self.len + TAIL
+    }
+
+    /// Silent samples between the sentences, because the next one was late.
+    pub fn paused(&self) -> usize {
+        self.paused
+    }
+
+    /// Whether everything was heard after `played` samples have left the speaker.
+    pub fn is_over(&self, played: usize) -> bool {
+        !self.is_open && played >= self.total()
+    }
+
+    /// How many samples of the sound were heard.
+    fn heard(&self, played: usize) -> usize {
+        let time = played.saturating_sub(LEAD);
+        let at = if time <= self.pause_at {
+            time.saturating_sub(self.paused_before)
+        } else {
+            let before = self.pause_at - self.paused_before;
+            time.saturating_sub(self.paused).max(before)
+        };
+        at.min(self.len)
     }
 
     /// Follows the sound that is heard right now. Returns how far the mouth opens
     /// and how round it is, from 0.0 to 1.0. `played` is the number of samples that
     /// have left the speaker, and `seconds` the time since the last call.
     pub fn mouth(&mut self, samples: &[i16], played: usize, seconds: f32) -> (f32, f32) {
-        let end = played.saturating_sub(LEAD).min(self.len);
-        let start = played.saturating_sub(LEAD + WINDOW).min(self.len);
+        let end = self.heard(played);
+        let start = self.heard(played.saturating_sub(WINDOW));
         let heard = samples[start..end]
             .iter()
             .map(|sample| f32::from(*sample) / 32_768.0 * self.gain);
@@ -485,27 +544,97 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_takes_the_place_of_the_recording_only_when_it_is_complete() {
+    fn a_reply_takes_the_place_of_the_recording() {
         let mut memory = [0; 100];
         let mut recording = Recording::new(&mut memory);
         recording.push(&[0.5; 80]);
-        recording.begin_reply(30).fill(7);
-        assert!(recording.samples().is_empty());
-        recording.end_reply(30);
-        assert_eq!(recording.samples(), [7; 30]);
-        assert_eq!(recording.reply_gain(), 1.0);
-        // The rest of the old recording is still there and must go.
-        recording.wipe();
-        assert_eq!(recording.samples(), [7; 30]);
         recording.clear();
-        recording.wipe();
-        assert_eq!(recording.begin_reply(1_000).len(), 100);
+        recording.push_reply(&[7; 20]);
+        recording.wipe(); // erases the question, and nothing else
+        recording.push_reply(&[8; 10]);
+        assert_eq!(recording.samples(), [[7; 10], [7; 10], [8; 10]].concat());
+        assert_eq!(recording.reply_gain(), 1.0);
+        recording.push_reply(&[9; 1_000]);
+        assert_eq!(recording.samples().len(), 100);
         // The loudest possible reply is played at the level the speaker can take.
-        recording.begin_reply(10).fill(i16::MIN);
-        recording.end_reply(10);
+        recording.push_reply(&[i16::MIN]);
         assert!((recording.reply_gain() - TARGET_PEAK).abs() < 0.001);
         recording.clear();
         recording.wipe();
         assert_eq!(memory, [0; 100]);
+    }
+
+    /// Plays one sentence, and another that arrives `late` samples after the first
+    /// was over. Returns what left the speaker and the mouth for every block.
+    fn play_late(late: usize) -> (Vec<i16>, Vec<f32>, Playback) {
+        let sound = pcm(&sine(700.0, 0.5, 8_000));
+        let mut playback = Playback::open(4_000, 1.0);
+        let (mut played, mut mouths) = (Vec::new(), Vec::new());
+        while played.len() < LEAD + 8_000 + late + TAIL {
+            if played.len() >= LEAD + 4_000 + late {
+                playback.extend(8_000, 1.0);
+                playback.close();
+                playback.extend(1, 1.0); // too late
+            }
+            assert!(!playback.is_over(played.len()));
+            let mut block = [1; 100];
+            playback.fill(&sound, &mut block);
+            played.extend(block);
+            mouths.push(playback.mouth(&sound, played.len(), 100.0 / 16_000.0).0);
+        }
+        (played, mouths, playback)
+    }
+
+    #[test]
+    fn a_late_sentence_makes_a_silent_pause_and_nothing_is_lost() {
+        let (straight, ..) = play_late(0);
+        for late in [100, 3_000, 40_000] {
+            let (played, mouths, playback) = play_late(late);
+            let pause = LEAD + 4_000;
+            assert_eq!(played[..pause], straight[..pause]);
+            assert!(
+                played[pause..pause + late]
+                    .iter()
+                    .all(|sample| *sample == 0)
+            );
+            assert_eq!(played[pause + late..], straight[pause..]);
+            assert!(playback.is_over(played.len()) && playback.total() == played.len());
+            assert_eq!(playback.paused(), late);
+            if late > 10_000 {
+                assert!(mouths[(pause - 200) / 100] > 0.9);
+                assert_eq!(mouths[(pause + late - 200) / 100], 0.0);
+                assert!(mouths[(pause + late + 2_000) / 100] > 0.9);
+            }
+        }
+    }
+
+    #[test]
+    fn the_mouth_follows_what_is_heard_and_not_what_is_in_the_buffer() {
+        let sound = [1_000; 8_000];
+        let mut playback = Playback::open(4_000, 1.0);
+        playback.fill(&sound, &mut vec![0; LEAD + 5_000]);
+        let heard = |playback: &Playback, time| playback.heard(LEAD + time);
+        assert_eq!(heard(&playback, 3_000), 3_000);
+        assert_eq!(heard(&playback, 4_500), 4_000);
+        playback.extend(8_000, 1.0);
+        playback.fill(&sound, &mut [0; 1_500]);
+        assert_eq!(heard(&playback, 3_990), 3_990);
+        assert_eq!(heard(&playback, 4_990), 4_000);
+        assert_eq!(heard(&playback, 5_500), 4_500);
+    }
+
+    #[test]
+    fn a_tap_ends_a_reply_that_is_still_arriving() {
+        let sound = [16_384; 8_000];
+        for before in [LEAD + 1_000, LEAD + 4_500] {
+            let mut playback = Playback::open(4_000, 1.0);
+            playback.fill(&sound, &mut vec![0; before]);
+            playback.cancel();
+            playback.extend(8_000, 1.0);
+            let mut rest = vec![1; 4_000];
+            playback.fill(&sound, &mut rest);
+            assert!(rest[FADE..].iter().all(|sample| *sample == 0));
+            assert!(playback.is_over(before + FADE + TAIL));
+        }
     }
 }
