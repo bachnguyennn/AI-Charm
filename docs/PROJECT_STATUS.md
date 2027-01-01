@@ -56,10 +56,10 @@ different things. Board results are from 2026-12-31, in one home network.
 | Recording ends after 15 s while the finger stays down | Hardware-tested: stopped after 15.1 s, 0.6 s before the finger left |
 | Setup by phone, saved networks, forgetting them | Hardware-tested with a phone, saving confirmed by the owner. Forgetting only implemented |
 | Joins a saved network after a cold start | Hardware-tested after a reset and after losing the network, 4 to 11 s, and after unplugging |
-| Secure connection with name, authority, and date check | Hardware-tested with the right certificate. Wrong ones only desktop-tested against the server, not on the device |
+| Secure connection with name, authority, and date check | Hardware-tested: a server with a certificate of another authority and one without encryption were refused, and got neither a request nor the credential. A wrong name or date only desktop-tested |
 | Voice turn with the mock backend | Hardware-tested: two turns with a melody, one of them with the QR code |
-| Tap, time limit, late or damaged replies | A tap during the reply is hardware-tested and confirmed by the owner: silent after 0.2 s. So are a tap while Tick thinks and the 30 s limit. Replies that were cut short, had another ID, or had status 429 or 503 played nothing. With the server off Tick was silent too, but thought for 30 s; now 10 s, not seen on the board yet |
-| Offline double tap | Hardware-tested without a network |
+| Tap, time limit, late or damaged replies | A tap during the reply is hardware-tested and confirmed by the owner: silent after 0.2 s. So are a tap while Tick thinks and the 30 s limit. Replies that were cut short, had another ID, or had status 429 or 503 played nothing. With the server off Tick was silent too, and showed the disconnected face after 10 s, confirmed by the owner. It connected again by itself when the server was back |
+| Offline double tap | Hardware-tested without a network and without the server |
 | First touch during sleep only wakes | Hardware-tested and confirmed by the owner |
 | Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |
 | Real speech, language model, cloud | Planned (M3 and later). The backend is a mock |
