@@ -2,6 +2,7 @@
 //! password, and the address of the page exist only until setup ends, and only
 //! somebody who sees the screen knows them.
 
+use crate::backend::BACKEND;
 use crate::net::{SCREENS, Screen};
 use crate::setup::{MAX_REQUEST, Request, Secret, Settings, join_code, page, read_request, secret};
 use crate::store::Store;
@@ -179,11 +180,16 @@ async fn serve(stack: Stack<'static>, path: &str, strangers: &Cell<u32>, saved: 
                 if !server.is_empty() {
                     new.server = server;
                 }
-                is_saved = store.save(&new);
+                // No router knows such a name.
+                let needs_address = new.server.is_empty()
+                    && BACKEND.is_some_and(|backend| backend.name.to_bytes().ends_with(b".local"));
+                is_saved = !needs_address && store.save(&new);
                 *is_done = is_saved;
-                if is_saved {
+                if needs_address {
+                    message = "Not saved yet: please also enter the address of the test server.";
+                } else if is_saved {
                     **settings = new;
-                    message = "Saved. BMO now leaves this network and joins yours.";
+                    message = "Saved! BMO now joins your network. You can close this page.";
                 } else {
                     warn!("The network could not be saved");
                     message = "BMO could not save this. Please try again.";
@@ -209,7 +215,7 @@ async fn serve(stack: Stack<'static>, path: &str, strangers: &Cell<u32>, saved: 
                 continue;
             }
         }
-        let page = page(message);
+        let page = page(message, !saved.borrow().2);
         let mut head = String::<192>::new();
         let _ = write!(
             head,
@@ -220,6 +226,8 @@ async fn serve(stack: Stack<'static>, path: &str, strangers: &Cell<u32>, saved: 
         let _ = socket.write_all(page.as_bytes()).await;
         end(socket).await;
         if is_saved {
+            // The phone gets time to show it before its network disappears.
+            Timer::after(Duration::from_secs(2)).await;
             return;
         }
     }

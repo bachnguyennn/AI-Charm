@@ -164,7 +164,10 @@ impl Client {
             socket
                 .connect((address, self.backend.port))
                 .await
-                .map_err(|_| TurnError::Connection)?;
+                .map_err(|error| {
+                    warn!("The server does not answer: {error:?}");
+                    TurnError::Connection
+                })?;
             let config = SessionConfig::Client(ClientSessionConfig {
                 ca_chain: Some(
                     Certificate::new_no_copy(self.backend.ca).map_err(|_| TurnError::Connection)?,
@@ -201,7 +204,10 @@ impl Client {
         addresses
             .ok()
             .and_then(|addresses| addresses.first().copied())
-            .ok_or(TurnError::Connection)
+            .ok_or_else(|| {
+                warn!("The name of a server was not found");
+                TurnError::Connection
+            })
     }
 
     /// The board has no clock that runs while it is off. Without the time no

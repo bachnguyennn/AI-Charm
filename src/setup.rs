@@ -209,7 +209,7 @@ pub fn join_code(name: &str, password: &str) -> String<64> {
 }
 
 /// The page, with a short message for the person at the top.
-pub fn page(message: &str) -> String<2048> {
+pub fn page(message: &str, has_form: bool) -> String<2048> {
     let mut page = String::new();
     // Never contains what somebody typed, so nothing must be escaped.
     let _ = write!(
@@ -224,16 +224,23 @@ pub fn page(message: &str) -> String<2048> {
         input,button{{font:inherit;min-height:44px;padding:.5em;border:2px solid #123636;\
         border-radius:.5em;background:#fff;color:#123636}}\
         button{{margin-top:1.5em;background:#123636;color:#fff}}</style>\
-        <h1>BMO setup</h1><p role=status>{message}</p><form method=post>\
+        <h1>BMO setup</h1><p role=status>{message}</p>"
+    );
+    if !has_form {
+        return page;
+    }
+    let _ = write!(
+        page,
+        "<form method=post>\
         <label for=n>Wi-Fi name</label>\
         <input id=n name=name maxlength=32 required autocapitalize=off autocorrect=off>\
         <label for=p>Wi-Fi password</label>\
         <input id=p name=password type=password minlength=8 maxlength=63 required>\
-        <label for=s>Server address, only for tests at home</label>\
-        <input id=s name=server inputmode=decimal placeholder=\"leave empty to keep it\">\
+        <label for=s>Address of the test server</label>\
+        <input id=s name=server inputmode=decimal placeholder=\"like 192.168.1.20\">\
         <button>Save</button></form>\
         <p>Only 2.4 GHz networks work. For an iPhone hotspot, turn on \
-        \"Maximize Compatibility\".</p></html>"
+        \"Maximize Compatibility\".</p>"
     );
     page
 }
@@ -374,10 +381,14 @@ mod tests {
 
     #[test]
     fn the_page_is_complete() {
-        let page = page("The form is too long. Please try again with a shorter one.");
-        assert!(page.ends_with("</html>"));
-        assert!(page.contains("The form is too long."));
-        assert!(page.capacity() - page.len() > 100);
+        let message = "Not saved yet: please also enter the address of the test server.";
+        let form = page(message, true);
+        assert!(form.ends_with("</p>"));
+        assert!(form.contains(message) && form.contains("<button>Save"));
+        assert!(form.capacity() - form.len() > 100);
+        // After saving, the form must not look as if nothing had happened.
+        let done = page("Saved!", false);
+        assert!(done.contains("Saved!") && !done.contains("<form"));
     }
 
     #[test]

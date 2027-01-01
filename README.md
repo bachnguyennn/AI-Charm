@@ -19,7 +19,7 @@ A separate FastAPI backend currently provides deterministic mock responses.
 - Offline portfolio QR display with an independent decode test.
 - A local FastAPI mock API with request validation and no external AI calls.
 - On the board: Wi-Fi setup by phone and voice turns over HTTPS with that mock.
-  Not tested on the board yet, see [the status](docs/PROJECT_STATUS.md).
+  What was tested on the board is in [the status](docs/PROJECT_STATUS.md).
 
 Features still planned include real speech processing. Firmware in
 [firmware/](./firmware/README.md) draws Tick on the ESP32-S3 board's screen.

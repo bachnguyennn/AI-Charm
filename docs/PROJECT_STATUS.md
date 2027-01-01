@@ -49,19 +49,19 @@ not the full product vision.
 ## Wi-Fi and voice turns (milestones M0 to M2)
 
 Planned, implemented, desktop-tested, hardware-tested, and confirmed by the owner are
-different things. Nothing in this table has run on the board yet.
+different things. Board results are from 2026-12-31, in one home network.
 
 | Requirement | State |
 |---|---|
-| Recording ends after 15 s while the finger stays down | Desktop-tested; not reached on the board |
-| Setup by phone, saved networks, forgetting them | Page, codes, and storage format desktop-tested; radio and flash only implemented |
-| Joins a saved network after a cold start | Implemented |
-| Secure connection with name, authority, and date check | Server side and date arithmetic desktop-tested; the device side only implemented |
-| Voice turn with the mock backend | Both ends desktop-tested separately against [PROTOCOL.md](PROTOCOL.md); together not yet |
-| Tap, time limit, late or damaged replies | Parsing and states desktop-tested; on the device only implemented |
-| Offline double tap | Worked before this change; must be checked again |
+| Recording ends after 15 s while the finger stays down | Hardware-tested: stopped after 15.1 s, 0.6 s before the finger left |
+| Setup by phone, saved networks, forgetting them | Hardware-tested with a phone, saving confirmed by the owner. Forgetting only implemented |
+| Joins a saved network after a cold start | Hardware-tested after a reset and after losing the network, 4 to 11 s. Not after unplugging |
+| Secure connection with name, authority, and date check | Hardware-tested with the right certificate. Wrong ones only desktop-tested against the server, not on the device |
+| Voice turn with the mock backend | Hardware-tested: two turns with a melody, one of them with the QR code |
+| Tap, time limit, late or damaged replies | Desktop-tested; not seen in a log of the board yet |
+| Offline double tap | Hardware-tested without a network |
 | First touch during sleep only wakes | States desktop-tested; on the device only implemented |
-| Offline, connecting, and ready marks | Desktop-tested; not seen on the board |
+| Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |
 | Real speech, language model, cloud | Planned (M3 and later). The backend is a mock |
 
 Rollback: commit `414fac7`, the last version without a network.
