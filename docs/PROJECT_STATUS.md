@@ -69,7 +69,7 @@ different things. Board results are from 2026-12-31 and 2027-01-01, in one home 
 | The question is sent while somebody speaks | Hardware-tested and confirmed by the owner. A lost network is back after about 3 s (M4) |
 | Cloud server | The owner talked to the staging server with BMO at home: speech, memory, tap, and QR code work. See [DEPLOYMENT.md](DEPLOYMENT.md) (M4) |
 | Phone hotspot | Planned (M4) |
-| Clock and study timer | Desktop-tested. The firmware builds but is not on the board |
+| Clock and study timer | On the board since 2027-01-01. The owner confirmed the time, the timer, its end after 25 minutes, and the confused face after silence. While awake, it usually runs at about 60 fps, with occasional frames taking up to 52 ms |
 
 Rollback: commit `414fac7`, the last version without a network.
 
