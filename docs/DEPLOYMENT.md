@@ -107,8 +107,8 @@ phone's hotspot and BMO itself are not included.
 
 The answers were right, the talk was still there after sleeping, and requests without the
 secret were refused. At a limit that was too low on purpose the server refused requests, but
-Azure refused its first try to stop itself (415, a wrong content type). The corrected request
-stopped the app when it was sent by hand.
+Azure refused its first try to stop itself (415, a wrong content type). With the second image
+the app stopped itself two seconds after its start, as Azure's activity log shows.
 
 ## Measured on the developer's computer
 
