@@ -7,7 +7,7 @@ with 13 expressions that blend into each other.
 
 ![Tick's expressions](docs/design/sheets/expressions.png)
 
-A separate FastAPI backend currently provides deterministic mock responses.
+A separate FastAPI backend provides mock responses, or real answers from local models.
 
 ## Current features
 
@@ -19,6 +19,7 @@ A separate FastAPI backend currently provides deterministic mock responses.
 - Offline portfolio QR display with an independent decode test.
 - A local FastAPI mock API with request validation and no external AI calls.
 - On the board: Wi-Fi setup by phone and voice turns over HTTPS with that mock.
+- Optional real speech and answers from models on your computer, see `backend/README.md`.
   What was tested on the board is in [the status](docs/PROJECT_STATUS.md).
 
 Features still planned include real speech processing. Firmware in
@@ -87,8 +88,8 @@ python3 -m pip install -r requirements.txt
 python3 -m uvicorn app.main:app --reload
 ```
 
-The backend is mock-only: it does not call an AI provider or save uploaded audio, and
-its only sounds are melodies. Production mode requires a configured device secret for
+The backend calls no AI provider in the internet and never saves uploaded audio. Started
+this way it is a mock, and its only sounds are melodies. Production mode requires a configured device secret for
 versioned API routes. See [backend/README.md](./backend/README.md) for endpoint
 details and tests. Do not expose development mode publicly.
 
@@ -125,17 +126,18 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and
 
 The intended target is the Waveshare ESP32-S3-Touch-LCD-1.85, SKU 28514.
 The firmware (screen, touch, microphone, and speaker) is described in [firmware/README.md](./firmware/README.md).
-Hold the screen, speak, and let go: Tick asks the backend, which is a mock and answers
-with a melody. Battery use is not implemented. **Read [docs/HARDWARE.md](./docs/HARDWARE.md) before
+Hold the screen, speak, and let go: Tick asks the backend, which answers with
+a melody, or with speech when it runs with local models. Battery use is not implemented. **Read [docs/HARDWARE.md](./docs/HARDWARE.md) before
 connecting a battery:** older boards charge it too fast.
 
 ## Known limitations
 
 - The simulator's state controls are shortcuts. It has no microphone or speaker,
   so its listening and speaking faces follow a made-up voice.
-- The backend is a mock. Its shared-secret authentication is a development
+- The backend's shared-secret authentication is a development
   boundary, not a substitute for a production device identity system.
-- Speech-to-text, language-model, and text-to-speech features are not implemented.
+- Real answers need a computer with the models in the same network. The desktop
+  simulator does not use them.
 - `cargo check` and Clippy report unused-code warnings for retained modules
   and unfinished features.
 # AI-Charm

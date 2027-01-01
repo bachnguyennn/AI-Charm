@@ -80,6 +80,23 @@
 - The settings use the last 8 KB of the `nvs` partition, two copies with a checksum, so that
   a power cut while saving keeps the old ones.
 
+## Real answers
+
+- All models run on the developer's computer, so speech stays in the home network, costs
+  nothing, and needs no account. The price: that computer must be on. Outdoors needs
+  another way, which is milestone M4.
+- Gemma 4 12B was chosen over Qwen 3.5 9B with the same eleven questions. Qwen failed
+  "double that" and added more text. Gemma's median was 0.6 s and Qwen's 0.75 s.
+- sherpa-onnx stays at 1.13.8. Version 2.0 has no eSpeak NG, so it silently leaves out words
+  that are not in its list, such as "apps" and every number in digits. eSpeak NG has the
+  GPLv3: fine on one's own computer, to be checked before giving the backend to others.
+- Parakeet TDT 0.6B v2 is from NVIDIA, CC BY 4.0. Kokoro 82M is Apache 2.0.
+- The language model only talks. Actions come from fixed rules, and only when the whole
+  sentence is a command, so neither a wrong answer nor "I had a hard time" can do anything.
+- The last eight messages stay in memory for five minutes, so that "double that" works.
+  Nothing said is saved or logged, only how long every step took. Messages that the speech
+  library prints itself are thrown away, because some of them repeat the text.
+
 ## Desktop and tools
 
 - The desktop simulator must remain independently buildable without the ESP32

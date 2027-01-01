@@ -14,7 +14,7 @@ against this page. Version 1 (`/api/v1/`) stays as it is for the desktop and its
 
 ## GET /health
 
-Public. `{"status":"ok","mode":"mock"}` and nothing else.
+Public. `{"status":"ok","mode":"mock"}`, or `"ai"` with real models, and nothing else.
 
 ## GET /api/v2/health
 
@@ -77,6 +77,6 @@ Errors have a small JSON body `{"detail": "..."}` that never repeats request dat
 
 ## Mock
 
-Until real speech exists, the backend ignores what was said. It walks through a fixed
+Without real models the backend ignores what was said. It walks through a fixed
 list of sentences, one per turn, and picks the action with the rules in `intents.py`.
 The sound is a short melody and never speech, so that nobody can take it for an answer.

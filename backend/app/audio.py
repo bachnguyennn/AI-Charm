@@ -1,4 +1,4 @@
-"""Check the device's WAV and make the mock's melodies."""
+"""Check the device's WAV and make the WAV of a reply."""
 
 import io
 import math
@@ -28,11 +28,15 @@ _MELODIES = {
 
 
 def is_voice_wav(data: bytes) -> bool:
-    """Accept only the WAV described in docs/PROTOCOL.md, with exact sizes."""
+    return voice_in(data) is not None
+
+
+def voice_in(data: bytes) -> bytes | None:
+    """The samples, only from the WAV described in docs/PROTOCOL.md with exact sizes."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        return False
+        return None
     if struct.unpack_from("<I", data, 4)[0] != len(data) - 8:
-        return False
+        return None
 
     has_format = False
     position = 12
@@ -41,19 +45,20 @@ def is_voice_wav(data: bytes) -> bool:
         start = position + 8
         if name == b"data":
             # The sound must be the last chunk, so nothing can hide behind it.
-            return (
+            is_good = (
                 has_format
                 and start + size == len(data)
                 and size % 2 == 0
                 and 1 <= size // 2 <= MAX_SAMPLES
             )
+            return data[start:] if is_good else None
         if name == b"fmt ":
             if has_format or data[start : start + size] != _FORMAT:
-                return False
+                return None
             has_format = True
         # RIFF chunks with an odd size have one padding byte.
         position = start + size + size % 2
-    return False
+    return None
 
 
 @cache
@@ -67,10 +72,19 @@ def melody_wav(action: str) -> bytes:
             angle = 2 * math.pi * frequency * i / SAMPLE_RATE
             samples.append(round(_PEAK * fade * math.sin(angle)))
 
+    return _wav(struct.pack(f"<{len(samples)}h", *samples))
+
+
+def wav(samples) -> bytes:
+    """Pack an array of samples from -1 to 1."""
+    return _wav((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+
+
+def _wav(sound: bytes) -> bytes:
     output = io.BytesIO()
-    with wave.open(output, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(SAMPLE_RATE)
-        wav.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    with wave.open(output, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(SAMPLE_RATE)
+        file.writeframes(sound)
     return output.getvalue()

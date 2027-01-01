@@ -62,7 +62,8 @@ different things. Board results are from 2026-12-31, in one home network.
 | Offline double tap | Hardware-tested without a network and without the server |
 | First touch during sleep only wakes | Hardware-tested and confirmed by the owner |
 | Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |
-| Real speech, language model, cloud | Planned (M3 and later). The backend is a mock |
+| Real speech and language model | Desktop-tested with a computer voice: right answers after 0.7 to 4 s. Not on the device yet |
+| Cloud, phone hotspot | Planned (M4) |
 
 Rollback: commit `414fac7`, the last version without a network.
 

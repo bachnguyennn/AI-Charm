@@ -1,1 +1,2 @@
 cryptography>=42,<52
+numpy>=2,<3

@@ -44,7 +44,7 @@ firewall at the first start. Allow private networks only.
 always need `X-Device-Secret`, also in development. If `DEVICE_SECRET` is missing
 or is not 32 to 128 visible ASCII characters, every version 2 request gets 401.
 
-The voice endpoint is a mock. It does not listen to the sound. It takes the next
+Without `--ai` the voice endpoint is a mock. It does not listen to the sound. It takes the next
 sentence from a list and answers with a melody. Change the list with
 `MOCK_SENTENCES="dance;wake up"`. One turn runs at a time. The upload must
 arrive within 30 seconds. The last 256 request IDs stay in memory, so run only
@@ -59,6 +59,27 @@ To test a failure on the device, set `MOCK_FAULT` before the start:
 | `wrong_id` | The reply has another request ID |
 | `busy` | 429 |
 | `down` | 503 |
+
+## Real answers
+
+With `--ai` the backend listens, thinks, and speaks with models on this computer.
+It needs Python 3.12, [Ollama](https://ollama.com) with `gemma4:12b` (about 8 GB of
+graphics memory), and a folder with two unpacked models from the
+[sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases):
+
+| Folder | Archive |
+|---|---|
+| `parakeet` | `asr-models`, `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` |
+| `kokoro` | `tts-models`, `kokoro-multi-lang-v1_0` |
+
+Start Ollama so that only this computer reaches it, then the server:
+
+```powershell
+$env:OLLAMA_HOST = "127.0.0.1:11434"; ollama serve
+uv run --no-project --python 3.12 --with-requirements requirements.txt --with-requirements requirements-ai.txt python serve_local.py --ai C:\path\to\models
+```
+
+`--voice` takes another Kokoro voice by number. Without `--ai` the backend is the mock.
 
 ## Version 1
 

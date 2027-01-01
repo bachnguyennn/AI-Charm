@@ -16,6 +16,8 @@ def main() -> None:
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--ai", type=Path, help="folder with the speech models")
+    parser.add_argument("--voice", type=int, default=3, help="number of the Kokoro voice")
     args = parser.parse_args()
 
     device_env = args.dir / "device.env"
@@ -24,8 +26,21 @@ def main() -> None:
     settings = dict(line.split("=", 1) for line in device_env.read_text().splitlines())
     os.environ["DEVICE_SECRET"] = settings["BMO_DEVICE_SECRET"]
 
+    from app.main import create_app
+
+    companion = None
+    if args.ai:
+        from app.ai import Companion, Speech, ask_ollama
+
+        speech = Speech(args.ai, args.voice)
+        # Loads the language model, so the first question does not wait for it.
+        ask_ollama([{"role": "user", "content": "Say hi."}])
+        speech.say("Hi.")
+        companion = Companion(speech.hear, ask_ollama, speech.say)
+    print("Answers:", "real AI on this computer" if companion else "mock", flush=True)
+
     config = uvicorn.Config(
-        "app.main:app",
+        create_app(ai=companion),
         host=args.host,
         port=args.port,
         ssl_certfile=args.dir / "server.pem",

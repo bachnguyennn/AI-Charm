@@ -4,10 +4,11 @@ import asyncio
 import hmac
 import os
 import re
+import threading
 from collections import deque
 from collections.abc import Sequence
 from itertools import cycle
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -17,8 +18,11 @@ from starlette._utils import get_route_path
 from starlette.formparsers import MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from .audio import MAX_WAV_BYTES, is_voice_wav, melody_wav
+from .audio import MAX_WAV_BYTES, melody_wav, voice_in
 from .intents import ACTION_ALLOWLIST, action_for_message, recognize_portfolio_intent
+
+if TYPE_CHECKING:
+    from .ai import Companion, Turn
 
 Intent = Literal[
     "portfolio", "projects", "about", "contact", "resume", "github", "linkedin"
@@ -45,6 +49,8 @@ MOCK_FAULTS = {"", "slow", "truncate", "wrong_id", "busy", "down"}
 SLOW_SECONDS = 60
 # A device that vanished during its upload must not hold the only turn forever.
 BODY_TIMEOUT_SECONDS = 30
+# The device gives up after 30 seconds for the whole turn.
+AI_SECONDS = 25
 
 
 class StrictModel(BaseModel):
@@ -53,7 +59,7 @@ class StrictModel(BaseModel):
 
 class HealthResponse(StrictModel):
     status: Literal["ok"] = "ok"
-    mode: Literal["mock"] = "mock"
+    mode: Literal["mock", "ai"] = "mock"
 
 
 class TranscribeResponse(StrictModel):
@@ -285,6 +291,61 @@ async def _client_left_within(request: Request, seconds: float) -> bool:
     return True
 
 
+class _AiTurns:
+    """Runs one turn at a time next to the server, and lets the device leave."""
+
+    def __init__(self, ai: "Companion") -> None:
+        self.ai = ai
+        self.work: asyncio.Future | None = None
+
+    async def run(self, request: Request, sound: bytes) -> "Turn":
+        deadline = asyncio.get_running_loop().time() + AI_SECONDS
+        cancelled = threading.Event()
+
+        async def watch() -> None:
+            try:
+                await _client_left_within(request, AI_SECONDS)
+            finally:
+                # At once, so that the worker does not begin another step.
+                cancelled.set()
+
+        left = asyncio.ensure_future(watch())
+
+        async def unless_gone(work: asyncio.Future | None) -> None:
+            if work:
+                await asyncio.wait({work, left}, return_when=asyncio.FIRST_COMPLETED)
+            # Lets a device that left at the same moment count as gone.
+            await asyncio.sleep(0)
+            if left.done() or asyncio.get_running_loop().time() >= deadline:
+                raise HTTPException(status_code=503, detail="Service unavailable.")
+
+        try:
+            # A step of a turn that was given up cannot be interrupted, so wait for it.
+            # Only the one turn that holds the lock waits here, so nothing piles up.
+            # shortcut: a model that hangs forever blocks all turns until a restart, use a
+            # separate process before anybody else depends on this server.
+            await unless_gone(self.work)
+            work = asyncio.ensure_future(asyncio.to_thread(self.ai.answer, sound, cancelled))
+            self.work = work
+            work.add_done_callback(self._forget)
+            await unless_gone(work)
+            if work.exception():
+                raise HTTPException(status_code=503, detail="Service unavailable.")
+            turn = work.result()
+            self.ai.remember(turn)
+            return turn
+        finally:
+            cancelled.set()
+            left.cancel()
+
+    def _forget(self, work: asyncio.Future) -> None:
+        # Nobody may be left to ask for the error, and neither it nor the sound may stay.
+        if not work.cancelled():
+            work.exception()
+        if self.work is work:
+            self.work = None
+
+
 class _TruncatedResponse(Response):
     """Promise the whole body but send half; the server then drops the connection."""
 
@@ -312,6 +373,7 @@ def create_app(
     device_secret: str | None = None,
     mock_sentences: Sequence[str] | None = None,
     mock_fault: str | None = None,
+    ai: "Companion | None" = None,
 ) -> FastAPI:
     if not 1 <= max_upload_bytes <= 25 * 1024 * 1024:
         raise ValueError("max_upload_bytes must be between 1 byte and 25 MiB")
@@ -333,6 +395,10 @@ def create_app(
         raise RuntimeError("MOCK_FAULT is not a known fault")
     if fault and app_environment == "production":
         raise RuntimeError("MOCK_FAULT is not allowed when APP_ENV=production")
+    if fault and ai:
+        raise RuntimeError("MOCK_FAULT works only without AI")
+    mode = "ai" if ai else "mock"
+    ai_turns = _AiTurns(ai) if ai else None
     env_sentences = [
         sentence.strip()
         for sentence in os.getenv("MOCK_SENTENCES", "").split(";")
@@ -358,7 +424,7 @@ def create_app(
 
     @application.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        return HealthResponse()
+        return HealthResponse(mode=mode)
 
     @application.post("/api/v1/transcribe", response_model=TranscribeResponse)
     async def transcribe(audio: UploadFile = File(...)) -> TranscribeResponse:
@@ -392,7 +458,7 @@ def create_app(
 
     @application.get("/api/v2/health", response_model=HealthResponse)
     async def health_v2() -> HealthResponse:
-        return HealthResponse()
+        return HealthResponse(mode=mode)
 
     @application.post("/api/v2/voice")
     async def voice_v2(request: Request) -> Response:
@@ -424,7 +490,8 @@ def create_app(
                 raise HTTPException(
                     status_code=400, detail="The audio did not arrive."
                 ) from None
-            if len(body) != int(content_length) or not is_voice_wav(body):
+            voice = voice_in(body)
+            if len(body) != int(content_length) or voice is None:
                 raise HTTPException(status_code=400, detail="Not a valid WAV.")
             if request_id in recent_ids:
                 raise HTTPException(
@@ -437,17 +504,23 @@ def create_app(
             ):
                 raise HTTPException(status_code=503, detail="Service unavailable.")
 
-            action = action_for_message(next(sentences))
+            if ai_turns:
+                turn = await ai_turns.run(request, voice)
+                action, emotion, sound = turn.action, turn.emotion, turn.sound
+            else:
+                action = action_for_message(next(sentences))
+                emotion = "happy" if action == "show_qr" else "neutral"
+                sound = melody_wav(action)
             response_type = _TruncatedResponse if fault == "truncate" else Response
             return response_type(
-                melody_wav(action),
+                sound,
                 media_type="audio/wav",
                 headers={
                     "X-Request-ID": "wrong-id" if fault == "wrong_id" else request_id,
                     "X-Action": action,
-                    "X-Emotion": "happy" if action == "show_qr" else "neutral",
+                    "X-Emotion": emotion,
                     "X-Expires-In": "30",
-                    "X-Reply-Source": "mock",
+                    "X-Reply-Source": mode,
                 },
             )
 
