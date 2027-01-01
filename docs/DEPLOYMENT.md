@@ -119,6 +119,11 @@ server, and 6.9 s for a question of 7 s to a server that was awake. In the secon
 took 1.7 s, thinking 2.4 s, the voice 1.5 s, and the first sentence 1 s on its way. So 3 s is
 not reached there.
 
+Now BMO also starts to speak after half a second of sound, not after the whole first sentence.
+Four questions: 8.6 s with a sleeping server, then 3.4, 3.4, and 3.5 s with one that was awake.
+For the three awake requests, most of the delay came before the reply arrived, 3.2 to 3.3 s.
+So 3 s is still not reached. There was no waiting between sentences.
+
 ## Measured on the developer's computer
 
 In the unpacked image on Linux, with fewer processors, and with a stand-in for Cloudflare
