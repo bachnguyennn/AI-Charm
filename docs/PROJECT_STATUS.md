@@ -55,10 +55,10 @@ different things. Board results are from 2026-12-31, in one home network.
 |---|---|
 | Recording ends after 15 s while the finger stays down | Hardware-tested: stopped after 15.1 s, 0.6 s before the finger left |
 | Setup by phone, saved networks, forgetting them | Hardware-tested with a phone, saving confirmed by the owner. Forgetting only implemented |
-| Joins a saved network after a cold start | Hardware-tested after a reset and after losing the network, 4 to 11 s. Not after unplugging |
+| Joins a saved network after a cold start | Hardware-tested after a reset and after losing the network, 4 to 11 s, and after unplugging |
 | Secure connection with name, authority, and date check | Hardware-tested with the right certificate. Wrong ones only desktop-tested against the server, not on the device |
 | Voice turn with the mock backend | Hardware-tested: two turns with a melody, one of them with the QR code |
-| Tap, time limit, late or damaged replies | Desktop-tested; not seen in a log of the board yet |
+| Tap, time limit, late or damaged replies | A tap during the reply is hardware-tested and confirmed by the owner: silent after 0.2 s. A tap while Tick thinks, time limits, and late or damaged replies only desktop-tested |
 | Offline double tap | Hardware-tested without a network |
 | First touch during sleep only wakes | States desktop-tested; on the device only implemented |
 | Offline, connecting, and ready marks | Desktop-tested; no explicit confirmation by the owner yet |

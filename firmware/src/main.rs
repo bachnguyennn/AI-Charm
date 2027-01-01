@@ -108,6 +108,8 @@ const ERROR_TIME: Time = Time::from_secs(2);
 /// Longer than the network takes to give up.
 const ANSWER_TIME: Time = Time::from_secs(35);
 const SETUP_TIME: Time = Time::from_secs(6 * 60);
+/// After a code is closed, no double tap counts for this time.
+const REOPEN_TIME: Time = Time::from_secs(1);
 /// Holding the portfolio code this long opens setup.
 const SETUP_HOLD_TIME: Time = Time::from_secs(2);
 /// Holding the setup screen this long removes all saved Wi-Fi networks.
@@ -398,7 +400,7 @@ fn main() -> ! {
             } else {
                 opens_setup.then_some(CharmEvent::ButtonPressed)
             };
-        } else if now.saturating_sub(code_seen_at) < CodeCloser::PAUSE {
+        } else if now.saturating_sub(code_seen_at) < REOPEN_TIME {
             // More quick taps to close a code must not open it again.
             touch_event = touch_event.filter(|event| *event != CharmEvent::DoubleTap);
         }

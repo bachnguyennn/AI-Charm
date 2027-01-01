@@ -78,9 +78,9 @@ pub struct CodeCloser {
 }
 
 impl CodeCloser {
-    /// The touches that opened the code, and fast ones right after them, do not close
-    /// it. After closing, no double tap counts for the same time.
-    pub const PAUSE: Duration = Duration::from_secs(1);
+    /// A third quick tap after the two that opened the code does not close it. On the
+    /// board such taps follow after less than 200 ms.
+    const CLOSES_AFTER: Duration = Duration::from_millis(300);
 
     /// `shown` is how long the code is on the screen, or `None` without one. Call once
     /// per frame.
@@ -90,7 +90,7 @@ impl CodeCloser {
         self.was_touched = is_touched;
         self.counts |= is_new;
         // Also forgets a hold on the portfolio code that has just opened setup.
-        if shown.is_none_or(|shown| shown < Self::PAUSE) {
+        if shown.is_none_or(|shown| shown < Self::CLOSES_AFTER) {
             self.counts = false;
         }
         is_lifted && core::mem::take(&mut self.counts)
@@ -115,8 +115,9 @@ mod tests {
         };
         // The double tap that opened it, and a third quick tap.
         assert!(!at(None, true) && !at(Some(0), true) && !at(Some(50), false));
-        assert!(!at(Some(200), true) && !at(Some(300), false));
+        assert!(!at(Some(200), true) && !at(Some(290), false));
         // A later touch, however long it is.
+        assert!(!at(Some(300), true) && at(Some(360), false));
         assert!(!at(Some(1_000), true) && !at(Some(3_000), true) && at(Some(3_010), false));
         assert!(!at(None, false) && !at(None, true) && !at(None, false));
         // The hold that opens setup begins on the other code and ends much later.
