@@ -79,6 +79,12 @@ $env:OLLAMA_HOST = "127.0.0.1:11434"; ollama serve
 uv run --no-project --python 3.12 --with-requirements requirements.txt --with-requirements requirements-ai.txt python serve_local.py --ai C:\path\to\models
 ```
 
+On Windows, double-clicking `start-home-server.cmd` in the top folder does both. It expects
+the models in a folder `bmo-models` next to this repository and uses Ollama if it is already
+running. Closing its window stops the server. If it had to start Ollama, that stays open in
+its own small window. The device must have the build for this server, see
+[firmware/README.md](../firmware/README.md).
+
 `--voice` takes another voice from `VOICES` in `app/ai.py`. Without `--ai` the backend is the mock.
 
 The last messages are kept for 30 minutes, also over a restart: encrypted in `.local\talk.bin`,
